@@ -1,0 +1,15 @@
+<div role="status" aria-live="polite">
+    <span class="sr-only">@Label</span>
+    <div class="kpi-grid" aria-hidden="true">
+        @for (var i = 0; i < 4; i++)
+        {
+            <div class="skeleton" style="height: 136px"></div>
+        }
+    </div>
+    <div class="skeleton" aria-hidden="true" style="height: @(Height)px"></div>
+</div>
+
+@code {
+    [Parameter] public string Label { get; set; } = "Loading demo data…";
+    [Parameter] public int Height { get; set; } = 320;
+}

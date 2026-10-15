@@ -1,0 +1,35 @@
+@* One toast host per page (reference useNotifier.tsx); every message is mirrored to a polite live region. *@
+@inject IJSRuntime JS
+<div class="toast-host">
+    <SfToast @ref="toast" ShowCloseButton="true" NewestOnTop="true">
+        <ToastPosition X="Right" Y="Top" />
+        @if (reduced)
+        {
+            <ToastAnimationSettings>
+                <ToastShowAnimationSettings Effect="ToastEffect.FadeIn" Duration="0" />
+                <ToastHideAnimationSettings Effect="ToastEffect.FadeOut" Duration="0" />
+            </ToastAnimationSettings>
+        }
+    </SfToast>
+</div>
+<div class="sr-only" role="status" aria-live="polite">@live</div>
+
+@code {
+    private SfToast? toast;
+    private string live = "";
+    private bool reduced;
+
+    protected override async Task OnInitializedAsync()
+    {
+        reduced = await JS.InvokeAsync<bool>("salesApp.matches", "(prefers-reduced-motion: reduce)");
+    }
+
+    /// <summary>Kind is success, danger or info.</summary>
+    public async Task NotifyAsync(string title, string content, string kind)
+    {
+        live = $"{title}. {content}";
+        StateHasChanged();
+        if (toast is null) return;
+        await toast.ShowAsync(new ToastModel { Title = title, Content = content, CssClass = $"e-toast-{kind}", Timeout = kind == "danger" ? 6000 : 4000 });
+    }
+}

@@ -1,0 +1,199 @@
+@* Reference app shell (AppShell.tsx, factory "Collapsible sidebar with icons"), in Blazor.
+   Wide screens (>= 1024px): a Syncfusion Sidebar that pushes the content. Expanded it is 240px with icon + label;
+   collapsed it docks to a 64px icon strip that keeps every page icon, highlights the current page and names each
+   icon in a Syncfusion Tooltip. Narrow screens: the same Sidebar slides over the content and hides completely. *@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="app-shell" data-nav="@(narrow ? "drawer" : collapsed ? "docked" : "expanded")">
+    <a class="app-shell-skip" href="#app-shell-main" @onclick="SkipToContent" @onclick:preventDefault>Skip to content</a>
+    @* No Target (the drawer would scroll away with the page) and no CssClass; styled by id. Re-created when the
+       breakpoint changes, as the reference keys it on narrow/wide. *@
+    <SfSidebar @key="@(narrow ? "narrow" : "wide")" ID="@SidebarId" Type="@(narrow ? SidebarType.Over : SidebarType.Push)"
+               Position="SidebarPosition.Left" Width="240px" EnableDock="@(!narrow)" DockSize="64px"
+               IsOpen="@(narrow ? drawerOpen : !collapsed)" IsOpenChanged="OnSidebarOpenChanged"
+               ShowBackdrop="@narrow" CloseOnDocumentClick="false" EnableGestures="@narrow" Animate="@animate" ZIndex="1001">
+        <ChildContent>
+            <nav class="app-shell-nav" aria-label="Primary">
+                <div class="app-shell-brand">
+                    <span class="app-shell-logo" aria-hidden="true">@Logo</span>
+                    <span class="app-shell-brand-text">
+                        <strong>@AppName</strong>
+                        @if (!string.IsNullOrEmpty(AppSubtitle))
+                        {
+                            <small>@AppSubtitle</small>
+                        }
+                    </span>
+                    @if (narrow)
+                    {
+                        <button type="button" class="app-shell-icon-button app-shell-close" aria-label="Close navigation" @onclick="() => CloseDrawer(true)">
+                            <Icon Name="X" Size="18" />
+                        </button>
+                    }
+                </div>
+                <ul class="app-shell-links">
+                    @foreach (var item in Items)
+                    {
+                        var current = item.Id == CurrentId;
+                        <li @key="item.Id">
+                            @* One Tooltip per link, shown only while docked; WindowCollision keeps it beside the icon. *@
+                            <SfTooltip Content="@item.Label" Position="Position.RightCenter" OpensOn="Hover Focus" ShowTipPointer="true"
+                                       WindowCollision="true" OnOpen="OnTooltipOpen">
+                                <a class="app-shell-link" href="@item.Href" data-label="@item.Label" aria-current="@(current ? "page" : null)"
+                                   @onclick="() => OnLinkClick()">
+                                    <Icon Name="@item.Icon" Size="20" Class="app-shell-link-icon" />
+                                    @* Visually hidden when docked, never removed: it is the link's name. *@
+                                    <span class="app-shell-link-label">@item.Label</span>
+                                </a>
+                            </SfTooltip>
+                        </li>
+                    }
+                </ul>
+            </nav>
+        </ChildContent>
+    </SfSidebar>
+
+    <div class="app-shell-workspace">
+        <header class="app-shell-header">
+            <div class="app-shell-header-start">
+                <button type="button" id="@MenuButtonId" class="app-shell-icon-button" aria-label="@ToggleLabel"
+                        aria-controls="@SidebarId" aria-expanded="@((narrow ? drawerOpen : !collapsed) ? "true" : "false")" @onclick="Toggle">
+                    <Icon Name="@(narrow ? "Menu" : collapsed ? "PanelLeftOpen" : "PanelLeftClose")" Size="20" />
+                </button>
+                @HeaderStart
+            </div>
+            @if (HeaderEnd is not null)
+            {
+                <div class="app-shell-header-end">@HeaderEnd</div>
+            }
+        </header>
+        <main id="app-shell-main" class="app-shell-main" tabindex="-1">@ChildContent</main>
+    </div>
+</div>
+
+@code {
+    // Must match --app-shell-breakpoint in app-shell.css.
+    private const string NarrowQuery = "(max-width: 1023.98px)";
+    private const string SidebarId = "app-shell-sidebar";
+    private const string MenuButtonId = "app-shell-menu-button";
+
+    [Parameter, EditorRequired] public string AppName { get; set; } = "";
+    [Parameter] public string? AppSubtitle { get; set; }
+    [Parameter] public RenderFragment? Logo { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<NavItem> Items { get; set; } = [];
+    [Parameter, EditorRequired] public string CurrentId { get; set; } = "";
+    [Parameter] public RenderFragment? HeaderStart { get; set; }
+    [Parameter] public RenderFragment? HeaderEnd { get; set; }
+    /// <summary>localStorage key for the remembered collapsed state, e.g. "&lt;app-id&gt;-nav-collapsed".</summary>
+    [Parameter, EditorRequired] public string StorageKey { get; set; } = "";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool narrow;
+    private bool collapsed;
+    private bool drawerOpen;
+    private bool animate;
+    private int mediaWatch;
+    private int drawerWatch;
+    private DotNetObjectReference<AppShell>? self;
+
+    private string ToggleLabel => narrow
+        ? (drawerOpen ? "Close navigation" : "Open navigation")
+        : (collapsed ? "Expand navigation" : "Collapse navigation");
+
+    // Synchronous in WebAssembly, so the first render already has the right layout (no jump from wide to drawer).
+    protected override void OnInitialized()
+    {
+        self = DotNetObjectReference.Create(this);
+        var js = (IJSInProcessRuntime)JS;
+        narrow = js.Invoke<bool>("salesApp.matches", NarrowQuery);
+        collapsed = js.Invoke<string?>("salesApp.storageGet", "browser", StorageKey) == "true";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var watch = await JS.InvokeAsync<MediaWatch>("salesApp.watchMedia", NarrowQuery, self, nameof(OnNarrowChanged));
+        mediaWatch = watch.Id;
+        if (watch.Matches != narrow) await OnNarrowChanged(watch.Matches);
+        // No slide-in animation on first paint; animate user toggles only.
+        animate = true;
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnNarrowChanged(bool matches)
+    {
+        if (matches == narrow) return;
+        narrow = matches;
+        if (!narrow) await SetDrawer(false);
+        StateHasChanged();
+    }
+
+    private async Task Toggle()
+    {
+        if (narrow) { await SetDrawer(!drawerOpen); return; }
+        collapsed = !collapsed;
+        await JS.InvokeVoidAsync("salesApp.storageSet", "browser", StorageKey, collapsed ? "true" : "false");
+        // Charts and the Dashboard Layout re-measure only on a window resize; docking changes the width without one.
+        await JS.InvokeVoidAsync("salesApp.resizeAfterTransition", ".app-shell-workspace");
+    }
+
+    private async Task OnSidebarOpenChanged(bool open)
+    {
+        if (narrow) await SetDrawer(open);
+    }
+
+    // Narrow drawer: Escape and an outside click close it; opening focuses the current page.
+    private async Task SetDrawer(bool open)
+    {
+        if (open == drawerOpen) return;
+        drawerOpen = open;
+        if (open)
+        {
+            drawerWatch = await JS.InvokeAsync<int>("salesApp.drawerListeners", self, SidebarId, MenuButtonId);
+            await JS.InvokeVoidAsync("salesApp.focusWhenReady", $"#{SidebarId} [aria-current=\"page\"]", 1);
+        }
+        else if (drawerWatch != 0)
+        {
+            await JS.InvokeVoidAsync("salesApp.unwatch", drawerWatch);
+            drawerWatch = 0;
+        }
+    }
+
+    [JSInvokable]
+    public async Task CloseDrawerFromJs(bool returnFocus)
+    {
+        await CloseDrawer(returnFocus);
+        StateHasChanged();
+    }
+
+    private async Task CloseDrawer(bool returnFocus)
+    {
+        await SetDrawer(false);
+        if (returnFocus) await JS.InvokeVoidAsync("salesApp.focus", "#" + MenuButtonId);
+    }
+
+    private async Task OnLinkClick()
+    {
+        if (narrow) await CloseDrawer(false);
+    }
+
+    private void OnTooltipOpen(TooltipEventArgs args)
+    {
+        if (narrow || !collapsed) args.Cancel = true;
+    }
+
+    private async Task SkipToContent() => await JS.InvokeVoidAsync("salesApp.focus", "#app-shell-main");
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (mediaWatch != 0) await JS.InvokeVoidAsync("salesApp.unwatch", mediaWatch);
+            if (drawerWatch != 0) await JS.InvokeVoidAsync("salesApp.unwatch", drawerWatch);
+        }
+        catch (JSDisconnectedException) { }
+        self?.Dispose();
+    }
+
+}

@@ -1,0 +1,71 @@
+@* Column / stacked column / line chart over category rows (reference charts.tsx CategoryChart). *@
+@using Syncfusion.Blazor.Charts
+@inject ThemeService Theme
+
+<ChartFrame Title="@Title" Head="@Head" Rows="@Rows">
+    @* Keyed on theme: changing the theme alone leaves labels and legend text in the old colours. *@
+    <SfChart @key="Theme.Theme" ID="@Id" Height="@($"{ChartHeight}px")" Width="100%" Theme="@Palette.ChartTheme(Theme.Theme)"
+             Background="transparent" AccessibilityDescription="@Title" UseGroupingSeparator="true">
+        <ChartArea><ChartAreaBorder Width="0" /></ChartArea>
+        <ChartPrimaryXAxis ValueType="Syncfusion.Blazor.Charts.ValueType.Category" LabelIntersectAction="LabelIntersectAction.Rotate45">
+            <ChartAxisMajorGridLines Width="0" />
+            <ChartAxisLabelStyle FontFamily="inherit" />
+        </ChartPrimaryXAxis>
+        <ChartPrimaryYAxis Title="@YTitle" LabelFormat="@LabelFormat">
+            <ChartAxisLineStyle Width="0" />
+            <ChartAxisMajorTickLines Width="0" />
+            <ChartAxisLabelStyle FontFamily="inherit" />
+            <ChartAxisTitleStyle FontFamily="inherit" />
+        </ChartPrimaryYAxis>
+        <ChartTooltipSettings Enable="true" Shared="@(Type != ChartSeriesType.Column || Series.Count > 1)" />
+        <ChartLegendSettings Visible="@(Series.Count > 1)" Position="LegendPosition.Bottom">
+            <ChartLegendTextStyle FontFamily="inherit" />
+        </ChartLegendSettings>
+        <ChartSeriesCollection>
+            @foreach (var s in Series)
+            {
+                <ChartSeries @key="s.Name" DataSource="@s.Points" XName="X" YName="Y" Name="@s.Name" Type="@Type" Fill="@s.Color"
+                             Width="@(Type == ChartSeriesType.Line ? 2 : 1)" ColumnWidth="0.6">
+                    <ChartSeriesAnimation Enable="@(!ReducedMotion)" />
+                    @if (Type == ChartSeriesType.Column)
+                    {
+                        <ChartCornerRadius TopLeft="4" TopRight="4" />
+                    }
+                    @if (Type == ChartSeriesType.Line)
+                    {
+                        <ChartMarker Visible="true" Width="6" Height="6" />
+                    }
+                    else
+                    {
+                        <ChartMarker>
+                            <ChartDataLabel Visible="@(Series.Count == 1 && s.Points.Count <= 6)" Position="Syncfusion.Blazor.Charts.LabelPosition.Top" Format="@LabelFormat">
+                                <ChartDataLabelFont FontFamily="inherit" />
+                            </ChartDataLabel>
+                        </ChartMarker>
+                    }
+                </ChartSeries>
+            }
+        </ChartSeriesCollection>
+    </SfChart>
+</ChartFrame>
+
+@code {
+    /// <summary>Panel body (340px) minus the "View data" row; charts get a fixed pixel height.</summary>
+    public const int ChartHeight = 300;
+
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    /// <summary>Header of the first data-table column: Month, Location or Name.</summary>
+    [Parameter, EditorRequired] public string XLabel { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<SeriesSpec> Series { get; set; } = [];
+    [Parameter, EditorRequired] public ChartSeriesType Type { get; set; }
+    [Parameter] public bool Currency { get; set; }
+    [Parameter, EditorRequired] public string YTitle { get; set; } = "";
+    [Parameter] public bool ReducedMotion { get; set; }
+
+    private string LabelFormat => Currency ? "c0" : "n0";
+    private IReadOnlyList<string> Head => [XLabel, .. Series.Select(s => s.Name)];
+    private IReadOnlyList<IReadOnlyList<string>> Rows => Series.Count == 0 ? [] :
+        Series[0].Points.Select((p, i) => (IReadOnlyList<string>)[p.X, .. Series.Select(s => Fmt(i < s.Points.Count ? s.Points[i].Y : 0))]).ToList();
+    private string Fmt(double v) => Currency ? Format.Usd0(v) : Format.Num(v);
+}

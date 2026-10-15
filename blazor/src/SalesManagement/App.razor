@@ -1,0 +1,13 @@
+@* Routes (reference ui/App.tsx): five pages inside the shell; "/" and unknown paths go to the Dashboard. *@
+<Router AppAssembly="@typeof(App).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)" />
+        @* Focus moves to the page heading after each route change. *@
+        <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <LayoutView Layout="@typeof(MainLayout)">
+            <RedirectToDashboard />
+        </LayoutView>
+    </NotFound>
+</Router>

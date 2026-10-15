@@ -1,0 +1,6 @@
+@* "/" and unknown paths replace themselves with /dashboard, as the reference's <Navigate replace>. *@
+@inject NavigationManager Nav
+
+@code {
+    protected override void OnInitialized() => Nav.NavigateTo("dashboard", replace: true);
+}

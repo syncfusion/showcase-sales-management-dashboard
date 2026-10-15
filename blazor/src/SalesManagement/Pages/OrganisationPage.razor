@@ -1,0 +1,121 @@
+@page "/organisation"
+@* Reference ui/pages/OrganisationPage.tsx: the reporting structure as a left-to-right hierarchical tree of HTML nodes. *@
+@using Syncfusion.Blazor.Diagram
+@implements IDisposable
+@inject SalesStore Store
+@inject ThemeService Theme
+
+<PageHeader Title="Organisation" Description="Reporting structure from the sales manager through team leads to sales reps. Drag to pan; hold Ctrl and scroll to zoom.">
+    <Actions>
+        <SfButton CssClass="e-outline" OnClick="Fit"><Icon Name="Maximize2" Size="16" /><span class="btn-text">Fit to page</span></SfButton>
+    </Actions>
+</PageHeader>
+<div class="surface diagram-host" role="img" aria-label="@($"Organisation chart with {Records.Count} people")">
+    @* Team edits and theme changes re-create the diagram so the layout re-runs on the new hierarchy. *@
+    <SfDiagramComponent @key="@($"{Theme.Theme}-{stroke}-{Shape}")" @ref="diagram" ID="org-chart" Width="100%" Height="@($"{CanvasHeight}px")"
+                        Nodes="@nodes" Connectors="@connectors" InteractionController="DiagramInteractions.ZoomPan"
+                        NodeCreating="OnNodeCreating" ConnectorCreating="OnConnectorCreating" Created="OnCreated">
+        <SnapSettings Constraints="SnapConstraints.None" />
+        <ScrollSettings ScrollLimit="ScrollLimitMode.Diagram" />
+        <Layout Type="LayoutType.HierarchicalTree" Orientation="LayoutOrientation.LeftToRight" HorizontalSpacing="64" VerticalSpacing="@VSpacing">
+            <LayoutMargin Left="24" Top="24" />
+        </Layout>
+        <DiagramTemplates>
+            <NodeTemplate>
+                @{ var d = (OrgRecord)context.Data; }
+                <div class="org-node">
+                    <img src="@d.Node.ImagePath" alt="" />
+                    <div>
+                        <div class="n">@d.Node.Name</div>
+                        <div class="t">@d.Node.Title</div>
+                        @if (d.TeamText.Length > 0) { <div class="t">@d.TeamText</div> }
+                    </div>
+                </div>
+            </NodeTemplate>
+        </DiagramTemplates>
+    </SfDiagramComponent>
+</div>
+
+@code {
+    private const int NodeHeight = 76;
+    private const int VSpacing = 20;
+
+    public sealed record OrgRecord(OrgNode Node, string TeamText);
+
+    private SfDiagramComponent? diagram;
+    private DiagramObjectCollection<Node> nodes = [];
+    private DiagramObjectCollection<Connector> connectors = [];
+    private List<OrgRecord> records = [];
+    private SalesData? builtFrom;
+    private string stroke = "#667085";
+
+    private List<OrgRecord> Records
+    {
+        get
+        {
+            if (ReferenceEquals(builtFrom, Store.Data)) return records;
+            builtFrom = Store.Data;
+            records = Selectors.Hierarchy(Store.Data!).Select(n => new OrgRecord(n,
+                n.TeamSize > 0 ? $"{n.TeamSize} direct report{(n.TeamSize == 1 ? "" : "s")}" : "")).ToList();
+            // Explicit nodes and connectors: the layout arranges them from the reports-to links.
+            nodes = new(records.Select(r => new Node { ID = $"n{r.Node.Id}", Data = r }));
+            connectors = new(records.Where(r => r.Node.ParentId is not null)
+                .Select(r => new Connector { ID = $"c{r.Node.Id}", SourceID = $"n{r.Node.ParentId}", TargetID = $"n{r.Node.Id}" }));
+            return records;
+        }
+    }
+    private string Shape => string.Join("|", Records.Select(r => $"{r.Node.Id}:{r.Node.ParentId}:{r.Node.Name}:{r.Node.Title}:{r.Node.ImagePath}"));
+
+    // Size the canvas to the tallest column (the reps) so the chart fits the width at full size and the page scrolls.
+    private int CanvasHeight => Math.Max(480, Records.Count(r => r.Node.TeamSize == 0) * (NodeHeight + VSpacing) + 64);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Store.Changed += OnChanged;
+        Theme.Changed += OnThemeChanged;
+        _ = Records;
+        await ReadStrokeAsync();
+    }
+
+    // SVG attributes cannot resolve CSS variables, so the connector colour is read from the active theme's token.
+    private async Task ReadStrokeAsync()
+    {
+        var value = await Theme.ReadTokenAsync("--color-sf-fg-secondary");
+        if (!string.IsNullOrWhiteSpace(value)) stroke = value;
+    }
+
+    private void OnNodeCreating(IDiagramObject obj)
+    {
+        if (obj is not Node node) return;
+        node.Width = 220;
+        node.Height = NodeHeight;
+        node.Shape = new Shape { Type = NodeShapes.HTML };
+        node.Style = new ShapeStyle { StrokeWidth = 0, Fill = "transparent" };
+    }
+
+    private void OnConnectorCreating(IDiagramObject obj)
+    {
+        if (obj is not Connector c) return;
+        c.Type = ConnectorSegmentType.Orthogonal;
+        c.CornerRadius = 6;
+        c.Style = new ShapeStyle { StrokeColor = stroke, StrokeWidth = 1.5, StrokeDashArray = "5 4" };
+        c.TargetDecorator = new DecoratorSettings { Shape = DecoratorShape.None };
+    }
+
+    private async Task OnCreated()
+    {
+        await Task.Delay(1);
+        Fit();
+    }
+
+    private void Fit() => diagram?.FitToPage(new FitOptions { Mode = FitMode.Width, Region = DiagramRegion.Content, CanZoomIn = false });
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    private void OnThemeChanged() => InvokeAsync(async () => { await ReadStrokeAsync(); StateHasChanged(); });
+
+    public void Dispose()
+    {
+        Store.Changed -= OnChanged;
+        Theme.Changed -= OnThemeChanged;
+    }
+}

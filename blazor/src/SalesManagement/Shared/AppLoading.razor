@@ -1,0 +1,12 @@
+@* The one loading indicator (reference AppLoading.tsx): a spinner ring and visible text in a status region. Its
+   styles are in index.html, so the startup screen looks the same before the app's CSS has loaded. *@
+<div class="app-loading@(Variant == "page" ? "" : $" app-loading--{Variant}")" role="status" aria-live="polite">
+    <div class="app-loading__ring" aria-hidden="true"></div>
+    <div>@Label</div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    /// <summary>"screen" fills the window, "overlay" covers its positioned parent, "page" sits in the content area.</summary>
+    [Parameter] public string Variant { get; set; } = "page";
+}

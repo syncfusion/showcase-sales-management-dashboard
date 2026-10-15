@@ -1,0 +1,164 @@
+@page "/appointments"
+@* Reference ui/pages/AppointmentsPage.tsx: the demo user's calendar. The store is the single source of truth: the
+   Schedule's own write is cancelled and the validated change is committed to the store, which re-renders it. *@
+@using Syncfusion.Blazor.Schedule
+@implements IDisposable
+@inject SalesStore Store
+@inject IJSRuntime JS
+
+<PageHeader Title="Appointments" Description="@($"{UserName}'s calendar, times shown in {Format.TimeZoneName()}. Double-click a slot or an appointment to add or edit.")">
+    <Actions>
+        <SfButton CssClass="e-primary" OnClick="NewAppointmentAsync"><Icon Name="CalendarPlus" Size="16" /><span class="btn-text">New appointment</span></SfButton>
+    </Actions>
+</PageHeader>
+<div class="surface schedule-host">
+    <SfSchedule @ref="schedule" TValue="ScheduleEvent" ID="appointments" Height="680px" @bind-SelectedDate="selectedDate" @bind-CurrentView="view"
+                StartHour="07:00" EndHour="20:00">
+        <ScheduleWorkHours Highlight="true" Start="08:00" End="18:00" />
+        <ScheduleEvents TValue="ScheduleEvent" OnActionBegin="OnActionBeginAsync" OnPopupOpen="OnPopupOpenAsync" />
+        <ScheduleEventSettings DataSource="@Events">
+            <ScheduleField Id="Id">
+                <FieldSubject Name="Subject" Title="Subject" Validation="@(new ValidationRules { Required = true })" />
+                <FieldLocation Name="Location" />
+                <FieldDescription Name="Description" />
+                <FieldStartTime Name="StartTime" />
+                <FieldEndTime Name="EndTime" />
+                <FieldIsAllDay Name="IsAllDay" />
+                <FieldRecurrenceRule Name="RecurrenceRule" />
+                <FieldRecurrenceException Name="RecurrenceException" />
+                <FieldRecurrenceId Name="RecurrenceID" />
+            </ScheduleField>
+        </ScheduleEventSettings>
+        <ScheduleViews>
+            <ScheduleView Option="View.Day" EventTemplate="@TimeGridEvent" />
+            <ScheduleView Option="View.Week" EventTemplate="@TimeGridEvent" />
+            <ScheduleView Option="View.WorkWeek" EventTemplate="@TimeGridEvent" />
+            <ScheduleView Option="View.Month" />
+            <ScheduleView Option="View.Agenda" />
+        </ScheduleViews>
+    </SfSchedule>
+</div>
+<Notifier @ref="notifier" />
+
+@code {
+    // Demo user: the Sales Manager (Bob Jones). The calendar shows and edits their appointments only.
+    private const int DemoUserId = 1;
+
+    /// <summary>The Schedule's record; field names are the Schedule's defaults.</summary>
+    public sealed class ScheduleEvent
+    {
+        public int Id { get; set; }
+        public string? Subject { get; set; }
+        public string? Location { get; set; }
+        public string? Description { get; set; }
+        public DateTime StartTime { get; set; }
+        public DateTime EndTime { get; set; }
+        public bool IsAllDay { get; set; }
+        public string? RecurrenceRule { get; set; }
+        public string? RecurrenceException { get; set; }
+        public int? RecurrenceID { get; set; }
+    }
+
+    private static readonly Dictionary<ActionType, string> Verb = new()
+    {
+        [ActionType.EventCreate] = "added", [ActionType.EventChange] = "updated", [ActionType.EventRemove] = "deleted",
+    };
+
+    private SfSchedule<ScheduleEvent>? schedule;
+    private Notifier? notifier;
+    private DateTime selectedDate;
+    private View view = View.Week;
+    private List<ScheduleEvent> events = [];
+    private SalesData? builtFrom;
+
+    private string UserName => Store.Data!.Employees.FirstOrDefault(e => e.Id == DemoUserId) is { } e ? Selectors.FullName(e) : "Demo user";
+
+    // Fresh records whenever the store's data changes: the Schedule mutates its records.
+    private List<ScheduleEvent> Events
+    {
+        get
+        {
+            if (ReferenceEquals(builtFrom, Store.Data)) return events;
+            builtFrom = Store.Data;
+            events = Store.Data!.Appointments.Where(a => a.EmployeeId == DemoUserId).Select(a => new ScheduleEvent
+            {
+                Id = a.Id, Subject = a.Subject, Location = a.Location, Description = a.Description,
+                StartTime = Dates.ParseLocal(a.StartTime), EndTime = Dates.ParseLocal(a.EndTime), IsAllDay = a.IsAllDay,
+                RecurrenceRule = a.RecurrenceRule, RecurrenceException = a.RecurrenceException, RecurrenceID = a.RecurrenceId,
+            }).ToList();
+            return events;
+        }
+    }
+
+    // Time-grid views: short events show only the subject so it is never clipped.
+    private static RenderFragment<object> TimeGridEvent => context =>
+    {
+        var e = (ScheduleEvent)context;
+        var minutes = (e.EndTime - e.StartTime).TotalMinutes;
+        return @<div class="appt">
+            <div class="appt-subject">@e.Subject</div>
+            @if (minutes >= 45) { <div class="appt-meta">@e.StartTime.ToString("h:mm tt") – @e.EndTime.ToString("h:mm tt")</div> }
+            @if (minutes >= 75 && !string.IsNullOrEmpty(e.Location)) { <div class="appt-meta">@e.Location</div> }
+        </div>;
+    };
+
+    protected override void OnInitialized()
+    {
+        selectedDate = Store.Clock.Now;
+        Store.Changed += OnChanged;
+    }
+
+    private static Appointment ToAppointment(ScheduleEvent e, bool isNew) => new()
+    {
+        Id = isNew ? -1 : e.Id, EmployeeId = DemoUserId, Subject = (e.Subject ?? "").Trim(),
+        Location = string.IsNullOrEmpty(e.Location) ? null : e.Location,
+        StartTime = Dates.ToLocalIso(e.StartTime), EndTime = Dates.ToLocalIso(e.EndTime), IsAllDay = e.IsAllDay,
+        Description = string.IsNullOrEmpty(e.Description) ? null : e.Description,
+        RecurrenceRule = string.IsNullOrEmpty(e.RecurrenceRule) ? null : e.RecurrenceRule,
+        RecurrenceException = string.IsNullOrEmpty(e.RecurrenceException) ? null : e.RecurrenceException,
+        RecurrenceId = e.RecurrenceID,
+    };
+
+    /// <summary>Applies one Schedule save as a single store change, so a series edit and its exceptions land together or not at all.</summary>
+    private static Func<SalesData, DateTime, Result<string>> ApplyScheduleChange(List<ScheduleEvent> added, List<ScheduleEvent> changed, List<ScheduleEvent> deleted) => (data, _) =>
+    {
+        var current = data;
+        foreach (var e in deleted) { var r = Commands.DeleteAppointment(current, e.Id); if (!r.Ok) return Result<string>.Fail(r.Errors); current = r.Data!; }
+        foreach (var e in changed) { var r = Commands.UpsertAppointment(current, ToAppointment(e, false)); if (!r.Ok) return Result<string>.Fail(r.Errors); current = r.Data!; }
+        var subject = changed.FirstOrDefault()?.Subject ?? deleted.FirstOrDefault()?.Subject ?? "";
+        foreach (var e in added) { var r = Commands.UpsertAppointment(current, ToAppointment(e, true)); if (!r.Ok) return Result<string>.Fail(r.Errors); current = r.Data!; subject = r.Value!.Subject; }
+        return Result<string>.Success(current, string.IsNullOrEmpty(subject) ? "Appointment" : subject);
+    };
+
+    private async Task OnActionBeginAsync(ActionEventArgs<ScheduleEvent> args)
+    {
+        if (!Verb.TryGetValue(args.ActionType, out var verb)) return;
+        args.Cancel = true;
+        var result = await Store.RunAsync(ApplyScheduleChange(args.AddedRecords ?? [], args.ChangedRecords ?? [], args.DeletedRecords ?? []));
+        if (notifier is null) return;
+        if (result.Ok) await notifier.NotifyAsync($"Appointment {verb}", $"\"{result.Value}\" was {verb}.", "success");
+        else await notifier.NotifyAsync("Appointment not saved", string.Join(" ", result.Errors.Select(e => e.Message)), "danger");
+    }
+
+    // Match the page's wording: the editor is "New appointment" / "Edit appointment", not "New Event".
+    private async Task OnPopupOpenAsync(PopupOpenEventArgs<ScheduleEvent> args)
+    {
+        if (args.Type != PopupType.Editor) return;
+        var title = args.Data is { Id: > 0 } ? "Edit appointment" : "New appointment";
+        await JS.InvokeVoidAsync("salesApp.setTextWhenReady", ".e-schedule-dialog .e-title-text", title);
+    }
+
+    private async Task NewAppointmentAsync()
+    {
+        var now = Store.Clock.Now;
+        var start = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0).AddHours(1);
+        // Outside working hours (08:00-18:00) the next hour can fall past the visible day, so offer 09:00 instead.
+        if (start.Hour >= 18) start = start.AddDays(1);
+        if (start.Hour >= 18 || start.Hour < 8) start = start.Date.AddHours(9);
+        if (schedule is not null)
+            await schedule.OpenEditorAsync(new ScheduleEvent { StartTime = start, EndTime = start.AddHours(1), IsAllDay = false }, CurrentAction.Add);
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() => Store.Changed -= OnChanged;
+}

@@ -1,0 +1,239 @@
+@page "/team"
+@* Reference ui/pages/TeamPage.tsx: the sales organisation in a Grid with dialog editing, foreign keys, search and
+   Excel/PDF export. Every save and delete goes through the store's commands; a refused one is cancelled. *@
+@using Syncfusion.Blazor.Grids
+@implements IAsyncDisposable
+@inject SalesStore Store
+@inject IJSRuntime JS
+
+<PageHeader Title="Team" Description="@($"{Rows.Count} people in the sales organisation. Add, edit or delete people, search, sort, or export the list.")" />
+<SfGrid @key="@(phone ? "phone" : "wide")" @ref="grid" ID="team-grid" TValue="TeamRow" DataSource="@Rows" AllowSorting="true" AllowPaging="true"
+        EnableAdaptiveUI="@phone" RowRenderingMode="@(phone ? RowDirection.Vertical : RowDirection.Horizontal)"
+        AllowExcelExport="true" AllowPdfExport="true" Toolbar="@ToolbarItems">
+    <GridPageSettings PageSize="15" />
+    <GridEvents TValue="TeamRow" Created="NameSearchBoxAsync" OnActionBegin="OnActionBeginAsync" OnToolbarClick="OnToolbarClickAsync"
+                RowSelected="SyncToolbarAsync" RowDeselected="SyncToolbarAsync" DataBound="SyncToolbarAsync" />
+    <GridEditSettings AllowAdding="true" AllowEditing="true" AllowDeleting="true" Mode="EditMode.Dialog" ShowDeleteConfirmDialog="true">
+        <HeaderTemplate>@(((TeamRow)context).Id == 0 ? "Add employee" : "Edit employee")</HeaderTemplate>
+    </GridEditSettings>
+    <GridSortSettings>
+        <GridSortColumns><GridSortColumn Field="LastName" Direction="SortDirection.Ascending" /></GridSortColumns>
+    </GridSortSettings>
+    <GridColumns>
+        <GridColumn Field="Id" IsPrimaryKey="true" Visible="false" />
+        <GridColumn HeaderText="Photo" Width="64" AllowSorting="false" AllowEditing="false" HideAtMedia="@WideMedia">
+            <Template><img class="avatar" src="@(((TeamRow)context).PhotoUrl)" alt="" /></Template>
+        </GridColumn>
+        <GridColumn Field="FirstName" HeaderText="First name" Width="96" ValidationRules="@NameRules" />
+        <GridColumn Field="LastName" HeaderText="Last name" Width="100" ValidationRules="@NameRules" />
+        <GridForeignColumn TValue="JobTitle" Field="JobTitleId" HeaderText="Designation" Width="116" ForeignKeyField="Id" ForeignKeyValue="Name"
+                           ForeignDataSource="@Store.Data!.JobTitles" EditType="EditType.DropDownEdit" DefaultValue="@SrTitleId" ValidationRules="@Required" />
+        <GridColumn Field="Gender" HeaderText="Gender" Width="80" EditType="EditType.DropDownEdit" ValidationRules="@Required" />
+        <GridColumn Field="Email" HeaderText="Email" MinWidth="130" ClipMode="ClipMode.EllipsisWithTooltip" ValidationRules="@EmailRules" />
+        <GridColumn Field="Dob" HeaderText="Date of birth" Type="ColumnType.Date" EditType="EditType.DatePickerEdit" Format="MMM d, yyyy" Width="108" ValidationRules="@Required"
+                    EditorSettings="@DobEditor" />
+        <GridForeignColumn TValue="Manager" Field="ReportsToId" HeaderText="Reports to" Width="120" ForeignKeyField="Id" ForeignKeyValue="Name"
+                           ForeignDataSource="@Managers" EditType="EditType.DropDownEdit">
+            <Template><span>@(string.IsNullOrEmpty(((TeamRow)context).ReportsToName) ? "—" : ((TeamRow)context).ReportsToName)</span></Template>
+        </GridForeignColumn>
+    </GridColumns>
+</SfGrid>
+@* Export only: the Blazor Grid exports rows of its own type, so the business columns come from this hidden grid. *@
+<div hidden>
+    <SfGrid @ref="exportGrid" ID="team-export" TValue="ExportRow" DataSource="@exportRows" AllowExcelExport="true" AllowPdfExport="true">
+        <GridColumns>
+            <GridColumn Field="FirstName" HeaderText="First name" Width="110" />
+            <GridColumn Field="LastName" HeaderText="Last name" Width="110" />
+            <GridColumn Field="Designation" HeaderText="Designation" Width="130" />
+            <GridColumn Field="Gender" HeaderText="Gender" Width="80" />
+            <GridColumn Field="Email" HeaderText="Email" Width="220" />
+            <GridColumn Field="DobText" HeaderText="Date of birth" Width="110" />
+            <GridColumn Field="ReportsTo" HeaderText="Reports to" Width="140" />
+        </GridColumns>
+    </SfGrid>
+</div>
+<Notifier @ref="notifier" />
+
+@code {
+    /// <summary>One grid row; settable because the dialog editor writes to it.</summary>
+    public sealed class TeamRow
+    {
+        public int Id { get; set; }
+        public string PhotoUrl { get; set; } = "";
+        public string ImagePath { get; set; } = "";
+        public string? FirstName { get; set; }
+        public string? LastName { get; set; }
+        public int JobTitleId { get; set; }
+        public string? Gender { get; set; }
+        public string? Email { get; set; }
+        public DateTime? Dob { get; set; }
+        public int? ReportsToId { get; set; }
+        public string ReportsToName { get; set; } = "";
+    }
+    public sealed record Manager(int Id, string Name);
+    /// <summary>Export row: the business columns only (the photo column is an image template).</summary>
+    public sealed record ExportRow(string FirstName, string LastName, string Designation, string Gender, string Email, string DobText, string ReportsTo);
+
+    private static readonly List<object> ToolbarItems = ["Add", "Edit", "Delete", "Search", "ExcelExport", "PdfExport"];
+    private static readonly ValidationRules Required = new() { Required = true };
+    // The dialog's date picker shows the column's format, as the reference's does (the Blazor editor defaults to M/d/yyyy).
+    private static readonly DateEditCellParams DobEditor = new() { Params = new Syncfusion.Blazor.Calendars.DatePickerModel { Format = "MMM d, yyyy" } };
+    private static readonly ValidationRules NameRules = new() { Required = true, MinLength = 2, MaxLength = 100 };
+    private static readonly ValidationRules EmailRules = new() { Required = true, Email = true };
+    private const string PhoneQuery = "(max-width: 599px)";
+    // Below 1280px the content area (736px beside the docked navigation at 1024px) cannot also hold the photo column;
+    // it is display-only, so hiding it keeps every editable column in the grid and in its edit dialog.
+    private const string WideMedia = "(min-width: 1280px)";
+
+    private SfGrid<TeamRow>? grid;
+    private SfGrid<ExportRow>? exportGrid;
+    private List<ExportRow> exportRows = [];
+    private Notifier? notifier;
+    private bool phone;
+    private bool? rowActionsEnabled;
+    private int watch;
+    private DotNetObjectReference<TeamPage>? self;
+    private List<TeamRow> rows = [];
+    private SalesData? builtFrom;
+
+    private SalesData Data => Store.Data!;
+
+    private List<TeamRow> Rows
+    {
+        get
+        {
+            if (ReferenceEquals(builtFrom, Data)) return rows;
+            builtFrom = Data;
+            var byId = Data.Employees.ToDictionary(e => e.Id);
+            rows = Data.Employees.Select(e => new TeamRow
+            {
+                Id = e.Id, PhotoUrl = e.ImagePath, ImagePath = e.ImagePath, FirstName = e.FirstName, LastName = e.LastName, JobTitleId = e.JobTitleId,
+                Gender = e.Gender, Email = e.Email, Dob = Dates.ParseLocal(e.DateOfBirth), ReportsToId = e.ReportsToId,
+                ReportsToName = e.ReportsToId is int r && byId.TryGetValue(r, out var m) ? Selectors.FullName(m) : "",
+            }).ToList();
+            var leadTitles = Data.JobTitles.Where(j => j.Code != RoleCode.SR).Select(j => j.Id).ToHashSet();
+            managers = Data.Employees.Where(e => leadTitles.Contains(e.JobTitleId)).Select(e => new Manager(e.Id, Selectors.FullName(e))).ToList();
+            return rows;
+        }
+    }
+
+    // Only a Sales Manager or Team Leader can be a manager; the editor offers just those. Built with the rows, so
+    // the grid sees the same instance on every render (a new list makes it refresh, which raises DataBound again).
+    private List<Manager> Managers
+    {
+        get
+        {
+            _ = Rows;
+            return managers;
+        }
+    }
+    private List<Manager> managers = [];
+
+    private object? SrTitleId => Data.JobTitles.FirstOrDefault(j => j.Code == RoleCode.SR)?.Id;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Store.Changed += OnChanged;
+        phone = await JS.InvokeAsync<bool>("salesApp.matches", PhoneQuery);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        self = DotNetObjectReference.Create(this);
+        var w = await JS.InvokeAsync<MediaWatch>("salesApp.watchMedia", PhoneQuery, self, nameof(OnPhoneChanged));
+        watch = w.Id;
+        if (w.Matches != phone) OnPhoneChanged(w.Matches);
+    }
+
+    [JSInvokable]
+    public void OnPhoneChanged(bool matches) { phone = matches; rowActionsEnabled = null; StateHasChanged(); }
+
+    // Edit and Delete act on the selected row, so they stay disabled until one is selected.
+    private async Task SyncToolbarAsync()
+    {
+        if (grid is null) return;
+        var any = (await grid.GetSelectedRecordsAsync()).Count > 0;
+        // Only when it changes: enabling items re-renders the grid, which raises DataBound again.
+        if (any == rowActionsEnabled) return;
+        rowActionsEnabled = any;
+        await grid.EnableToolbarItemsAsync(["team-grid_edit", "team-grid_delete"], any);
+    }
+
+    private async Task OnActionBeginAsync(ActionEventArgs<TeamRow> args)
+    {
+        if (args.RequestType == Syncfusion.Blazor.Grids.Action.Save)
+        {
+            var r = args.Data;
+            var isNew = args.Action == "Add" || r.Id == 0;
+            var gender = r.Gender == "Male" ? "Male" : "Female";
+            var employee = new Employee
+            {
+                Id = isNew ? -1 : r.Id, FirstName = r.FirstName ?? "", LastName = r.LastName ?? "", Email = (r.Email ?? "").Trim(), Gender = r.Gender ?? "",
+                DateOfBirth = r.Dob is DateTime d ? Dates.ToLocalIso(d)[..10] : "1990-01-01", ReportsToId = r.ReportsToId,
+                JobTitleId = r.JobTitleId, ImagePath = isNew || string.IsNullOrEmpty(r.ImagePath) ? $"images/profile/{gender}Default.jpg" : r.ImagePath,
+            };
+            var result = await Store.RunAsync((data, _) => Commands.UpsertEmployee(data, employee));
+            if (!result.Ok)
+            {
+                args.Cancel = true;
+                await Notify(isNew ? "Employee not added" : "Changes not saved", string.Join(" ", result.Errors.Select(e => e.Message)), "danger");
+                return;
+            }
+            // The grid writes this edited record back into its view after the save, so it carries the saved values.
+            var saved = result.Value!;
+            r.Id = saved.Id;
+            r.ImagePath = r.PhotoUrl = saved.ImagePath;
+            r.ReportsToName = saved.ReportsToId is int m && Store.Data!.Employees.FirstOrDefault(x => x.Id == m) is { } boss ? Selectors.FullName(boss) : "";
+            if (isNew && grid is not null)
+            {
+                // The store's rows already include the new person; letting the grid insert its own copy shows them twice.
+                args.Cancel = true;
+                await grid.CloseEditAsync();
+            }
+            await Notify(isNew ? "Employee added" : "Employee updated", $"{Selectors.FullName(result.Value)} was {(isNew ? "added to" : "updated in")} the team.", "success");
+        }
+        else if (args.RequestType == Syncfusion.Blazor.Grids.Action.Delete)
+        {
+            var r = args.Data ?? (grid is null ? null : (await grid.GetSelectedRecordsAsync()).FirstOrDefault());
+            if (r is null) return;
+            var result = await Store.RunAsync((data, _) => Commands.DeleteEmployee(data, r.Id));
+            if (!result.Ok)
+            {
+                args.Cancel = true;
+                await Notify($"{r.FirstName} {r.LastName} can't be deleted", string.Join(" ", result.Errors.Select(e => e.Message)), "danger");
+                return;
+            }
+            await Notify("Employee deleted", $"{r.FirstName} {r.LastName} was removed from the team.", "success");
+        }
+    }
+
+    private async Task OnToolbarClickAsync(Syncfusion.Blazor.Navigations.ClickEventArgs args)
+    {
+        var id = args.Item?.Id ?? "";
+        if (grid is null || (!id.EndsWith("_excelexport") && !id.EndsWith("_pdfexport"))) return;
+        var titles = Data.JobTitles.ToDictionary(j => j.Id, j => j.Name);
+        var byId = Data.Employees.ToDictionary(e => e.Id);
+        exportRows = Data.Employees.Select(e => new ExportRow(e.FirstName, e.LastName, titles.GetValueOrDefault(e.JobTitleId, ""), e.Gender, e.Email, e.DateOfBirth,
+            e.ReportsToId is int r && byId.TryGetValue(r, out var m) ? Selectors.FullName(m) : "")).ToList();
+        StateHasChanged();
+        await Task.Yield();
+        if (exportGrid is null) return;
+        if (id.EndsWith("_excelexport")) await exportGrid.ExportToExcelAsync(new ExcelExportProperties { FileName = "sales-team.xlsx", DataSource = exportRows });
+        else await exportGrid.ExportToPdfAsync(new PdfExportProperties { FileName = "sales-team.pdf", PageOrientation = PageOrientation.Landscape, DataSource = exportRows });
+    }
+
+    private Task Notify(string title, string content, string kind) => notifier?.NotifyAsync(title, content, kind) ?? Task.CompletedTask;
+    // The toolbar's search box has only a placeholder; give it a name.
+    private Task NameSearchBoxAsync() =>
+        JS.InvokeVoidAsync("salesApp.setAttributes", "team-grid_ToolbarSearchBox", new Dictionary<string, string> { ["aria-label"] = "Search the team" }).AsTask();
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public async ValueTask DisposeAsync()
+    {
+        Store.Changed -= OnChanged;
+        try { if (watch != 0) await JS.InvokeVoidAsync("salesApp.unwatch", watch); } catch (JSDisconnectedException) { }
+        self?.Dispose();
+    }
+}

@@ -1,0 +1,22 @@
+/* Blazor port only: where the Syncfusion Blazor controls render different wrapper markup from the React ones, these
+   rules restore the reference's layout. The reference stylesheets (tokens, app, app-shell) stay as copied. */
+
+/* ListView: the Blazor theme makes everything inside a template's text span inline-block. */
+#catalog .e-list-text { width: 100%; }
+#catalog .catalog-item { display: flex; width: 100%; }
+#catalog .catalog-item .catalog-text, #catalog .catalog-item .catalog-text > div { display: block; }
+
+/* Keyboard focus is always visible (design-system.md, "Interaction states"): the Blazor theme's unlayered rules
+   remove the outline on the Sidebar, the ListView, Kanban cards, the Scheduler and the Diagram, so the app's ring
+   is forced. Text fields keep their own focus styling. */
+:not(input):not(textarea):focus-visible { outline: 2px solid var(--app-focus-ring) !important; outline-offset: 2px; }
+#catalog .e-list-item:focus-visible, .e-kanban .e-card:focus-visible, .e-grid .e-rowcell:focus-visible,
+.e-grid .e-headercell:focus-visible, #appointments :focus-visible { outline-offset: -2px; }
+
+/* A mouse click draws no ring or selection: only keyboard focus does. */
+.e-grid .e-rowcell:not(:focus-visible), .e-grid .e-headercell:not(:focus-visible) { box-shadow: none !important; }
+.e-kanban .e-card.e-selection:not(:focus-visible), .e-kanban .e-card:focus:not(:focus-visible) { box-shadow: none !important; border-color: var(--color-sf-border-light) !important; }
+
+/* Team dialog editor: the Blazor Grid lists every visible column, including the display-only photo template, as an
+   unnamed text field (the reference hides the same row in actionComplete). */
+#team-grid_dialogEdit_wrapper .e-gridform tr:has(input[name=""], input:not([name])) { display: none; }

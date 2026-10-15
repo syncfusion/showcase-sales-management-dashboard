@@ -1,0 +1,215 @@
+@page "/dashboard"
+@* Reference ui/pages/Dashboard/DashboardPage.tsx: privilege pickers, four KPI cards and three charts in a
+   Dashboard Layout whose cell ratio is measured from the host width, so panels keep their height. *@
+@using Syncfusion.Blazor.Layouts
+@using Syncfusion.Blazor.Charts
+@implements IAsyncDisposable
+@inject SalesStore Store
+@inject ViewState View
+@inject ThemeService Theme
+@inject IJSRuntime JS
+
+<PageHeader Title="Dashboard" Description="@($"Sales performance for {ScopeLabel} over the last 12 months.")">
+    <Actions>
+        <div class="field">
+            <label for="privilege">View as</label>
+            <SfDropDownList TValue="RoleCode" TItem="Option<RoleCode>" ID="privilege" DataSource="@Privileges" Value="@View.Privilege">
+                <DropDownListFieldSettings Value="Value" Text="Text" />
+                <DropDownListEvents TValue="RoleCode" TItem="Option<RoleCode>" ValueChange="@(e => { if (e.IsInteracted) View.SetPrivilege(e.Value); })" />
+            </SfDropDownList>
+        </div>
+        @if (View.Privilege == RoleCode.TL)
+        {
+            <div class="field">
+                <label for="lead-picker">Team lead</label>
+                <SfDropDownList TValue="int" TItem="Option<int>" ID="lead-picker" DataSource="@Leads" Value="@View.LeadId">
+                    <DropDownListFieldSettings Value="Value" Text="Text" />
+                    <DropDownListEvents TValue="int" TItem="Option<int>" ValueChange="@(e => { if (e.IsInteracted) View.SetLeadId(e.Value); })" />
+                </SfDropDownList>
+            </div>
+        }
+        @if (View.Privilege == RoleCode.SR)
+        {
+            <div class="field">
+                <label for="rep-picker">Sales rep</label>
+                <SfDropDownList TValue="int" TItem="Option<int>" ID="rep-picker" DataSource="@Reps" Value="@View.RepId">
+                    <DropDownListFieldSettings Value="Value" Text="Text" />
+                    <DropDownListEvents TValue="int" TItem="Option<int>" ValueChange="@(e => { if (e.IsInteracted) View.SetRepId(e.Value); })" />
+                </SfDropDownList>
+            </div>
+        }
+    </Actions>
+</PageHeader>
+
+<section class="kpi-grid" aria-label="Key figures" aria-live="polite">
+    <KpiCard Label="Gross sales" Value="@Format.Usd(K.Gross)" Icon="CircleDollarSign" Note="Last 12 months" />
+    <KpiCard Label="Units sold" Value="@Format.Num(K.Units)" Icon="Package" Note="Excludes cancelled orders" />
+    <KpiCard Label="Orders" Value="@Format.Num(K.Orders)" Icon="Receipt" Note="Last 12 months" />
+    <KpiCard Label="Average order value" Value="@Format.Usd(K.AvgOrderValue)" Icon="TrendingUp" Note="Gross sales ÷ orders" />
+</section>
+
+<div class="dashboard-toolbar">
+    <h2 class="sr-only">Charts</h2>
+    <SfButton CssClass="e-flat" OnClick="ResetLayoutAsync">Reset layout</SfButton>
+</div>
+<div @ref="layoutHost">
+    <SfDashboardLayout @key="View.Privilege" @ref="layout" ID="dashboard-layout" Columns="2" CellSpacing="@(new double[] { Spacing, Spacing })"
+                       CellAspectRatio="@ratio" MediaQuery="max-width: 600px" AllowResizing="false" DraggableHandle=".panel-header">
+        <DashboardLayoutEvents Created="@(_ => { readyFor = View.Privilege; StateHasChanged(); })" />
+        <DashboardLayoutPanels>
+            @for (var i = 0; i < Panels.Count; i++)
+            {
+                var p = Panels[i];
+                var at = Place(i);
+                <DashboardLayoutPanel @key="p.Id" Id="@($"panel-{p.Id}")" Row="@at.Row" Column="@at.Col" SizeX="@at.SizeX" SizeY="1">
+                    <HeaderTemplate><div class="panel-header"><h3>@p.Title</h3></div></HeaderTemplate>
+                    <ContentTemplate>
+                        <div class="panel-body" style="height: @(PanelHeight - PanelChrome)px">
+                            @if (readyFor == View.Privilege)
+                            {
+                                if (Empty) { <EmptyState Message="@($"No orders in the last 12 months for {ScopeLabel}.")" /> }
+                                else { @p.Body }
+                            }
+                        </div>
+                    </ContentTemplate>
+                </DashboardLayoutPanel>
+            }
+        </DashboardLayoutPanels>
+    </SfDashboardLayout>
+</div>
+
+@code {
+    private const int PanelHeight = 400;
+    private const int Spacing = 16;
+    /// <summary>Panel header plus bottom padding; the chart area gets the rest of the measured panel height.</summary>
+    private const int PanelChrome = 60;
+
+    private static readonly List<Option<RoleCode>> Privileges =
+        [new(RoleCode.SM, "Sales Manager"), new(RoleCode.TL, "Team Lead"), new(RoleCode.SR, "Sales Rep")];
+
+    private sealed record Panel(string Id, string Title, RenderFragment Body);
+
+    private ElementReference layoutHost;
+    private SfDashboardLayout? layout;
+    private RoleCode? readyFor;
+    private double ratio = 1.6;
+    private bool reduced;
+    private int widthWatch;
+    private DotNetObjectReference<DashboardPage>? self;
+
+    private SalesData Data => Store.Data!;
+    private DateTime Now => Store.Clock.Now;
+    private string ScopeLabel => View.ScopeLabel(Data);
+    private Kpis K => Selectors.Kpis(Data, View.Scope, Now);
+    private bool Empty => K.Orders == 0;
+    private List<Option<int>> Leads => Selectors.TeamLeads(Data).Select(e => new Option<int>(e.Id, Selectors.FullName(e))).ToList();
+    private List<Option<int>> Reps => Selectors.SalesReps(Data).Select(e => new Option<int>(e.Id, Selectors.FullName(e))).ToList();
+
+    // Three panels: two share the first row and the monthly trend spans both columns of the second.
+    private static (int Row, int Col, int SizeX) Place(int i) => i < 2 ? (0, i, 1) : (1, 0, 2);
+
+    private static List<ChartPoint> Months(IEnumerable<KeyValue> rows) => rows.Select(r => new ChartPoint(Dates.MonthLabel(r.Key), r.Value)).ToList();
+    private static IReadOnlyList<(string, double)> Slices(IEnumerable<KeyValue> rows) => rows.Select(r => (r.Label, r.Value)).ToList();
+
+    private IReadOnlyList<Panel> Panels
+    {
+        get
+        {
+            // Categories and locations are told apart with the chart series, each colour tied to its category or
+            // location (never a status tone).
+            var series = Palette.For(Theme.Theme).Series;
+            var cats = Data.ProductCategories.Select((c, i) => (c, color: series[i % series.Count])).ToList();
+            var catColorByName = cats.ToDictionary(x => x.c.Name, x => x.color);
+            var locColorByName = Types.Locations.Select((l, i) => (l, series[i])).ToDictionary(x => x.l.ToString(), x => x.Item2);
+            var brand = series[0];
+            var scope = View.Scope;
+            var now = Now;
+            if (View.Privilege == RoleCode.SM)
+            {
+                var byLocCat = Selectors.UnitsByLocationCategory(Data, scope, now);
+                var byMonthLoc = Selectors.UnitsByMonthLocation(Data, scope, now);
+                return
+                [
+                    new("loc-cat", "Units by location and category", Chart("chart-loc-cat", "Units by location and category", "Location",
+                        cats.Select(x => new SeriesSpec(x.c.Name, x.color, byLocCat.Select(r => new ChartPoint(r.Location.ToString(), r[$"c{x.c.Id}"])).ToList())).ToList(),
+                        ChartSeriesType.StackingColumn, false, "Units")),
+                    new("loc-share", "Units share by location", Doughnut("chart-loc-share", "Units share by location", Slices(Selectors.UnitsByLocation(Data, scope, now)), locColorByName)),
+                    new("month-loc", "Units per month by location", Chart("chart-month-loc", "Units per month by location", "Month",
+                        Types.Locations.Select(l => new SeriesSpec(l.ToString(), locColorByName[l.ToString()], byMonthLoc.Select(r => new ChartPoint(Dates.MonthLabel(r.Month), r[l])).ToList())).ToList(),
+                        ChartSeriesType.Line, false, "Units")),
+                ];
+            }
+            if (View.Privilege == RoleCode.TL)
+            {
+                return
+                [
+                    new("member-gross", "Gross sales per team member", Chart("chart-member-gross", "Gross sales per team member", "Name",
+                        [new SeriesSpec("Gross sales", brand, Selectors.GrossByMember(Data, View.LeadId, now).Select(r => new ChartPoint(r.Label, r.Value)).ToList())],
+                        ChartSeriesType.Column, true, "Gross sales (USD)")),
+                    new("team-cat", "Team units by category", Doughnut("chart-team-cat", "Team units by category", Slices(Selectors.UnitsByCategory(Data, scope, now)), catColorByName)),
+                    new("team-units", "Team units per month", Chart("chart-team-units", "Team units per month", "Month",
+                        [new SeriesSpec("Units", brand, Months(Selectors.UnitsByMonth(Data, scope, now)))], ChartSeriesType.Column, false, "Units")),
+                ];
+            }
+            return
+            [
+                new("rep-gross", "Gross sales per month", Chart("chart-rep-gross", "Gross sales per month", "Month",
+                    [new SeriesSpec("Gross sales", brand, Months(Selectors.GrossByMonth(Data, scope, now)))], ChartSeriesType.Column, true, "Gross sales (USD)")),
+                new("rep-cat", "Units by category", Doughnut("chart-rep-cat", "Units by category", Slices(Selectors.UnitsByCategory(Data, scope, now)), catColorByName)),
+                new("rep-units", "Units per month", Chart("chart-rep-units", "Units per month", "Month",
+                    [new SeriesSpec("Units", brand, Months(Selectors.UnitsByMonth(Data, scope, now)))], ChartSeriesType.Line, false, "Units")),
+            ];
+        }
+    }
+
+    private RenderFragment Chart(string id, string title, string xLabel, IReadOnlyList<SeriesSpec> series, ChartSeriesType type, bool currency, string yTitle) =>
+        @<CategoryChart Id="@id" Title="@title" XLabel="@xLabel" Series="@series" Type="@type" Currency="@currency" YTitle="@yTitle" ReducedMotion="@reduced" />;
+
+    private RenderFragment Doughnut(string id, string title, IReadOnlyList<(string, double)> data, IReadOnlyDictionary<string, string> colorOf) =>
+        @<DoughnutChart Id="@id" Title="@title" Data="@data" ColorOf="@colorOf" ReducedMotion="@reduced" />;
+
+    protected override async Task OnInitializedAsync()
+    {
+        View.Changed += OnChanged;
+        Theme.Changed += OnChanged;
+        Store.Changed += OnChanged;
+        reduced = await JS.InvokeAsync<bool>("salesApp.matches", "(prefers-reduced-motion: reduce)");
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        self = DotNetObjectReference.Create(this);
+        widthWatch = await JS.InvokeAsync<int>("salesApp.observeWidth", layoutHost, self, nameof(OnHostWidth));
+    }
+
+    /// <summary>Dashboard Layout sizes a cell as width / CellAspectRatio; derive the ratio so panels keep their height.</summary>
+    [JSInvokable]
+    public async Task OnHostWidth(double width)
+    {
+        var columns = await JS.InvokeAsync<bool>("salesApp.matches", "(max-width: 600px)") ? 1 : 2;
+        var cell = (width - Spacing * (columns - 1)) / columns;
+        var next = Math.Round(cell / PanelHeight * 1000) / 1000;
+        if (next == ratio) return;
+        ratio = next;
+        StateHasChanged();
+        if (layout is not null) await layout.RefreshAsync();
+    }
+
+    private async Task ResetLayoutAsync()
+    {
+        if (layout is null) return;
+        for (var i = 0; i < Panels.Count; i++) await layout.MovePanelAsync($"panel-{Panels[i].Id}", Place(i).Row, Place(i).Col);
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public async ValueTask DisposeAsync()
+    {
+        View.Changed -= OnChanged;
+        Theme.Changed -= OnChanged;
+        Store.Changed -= OnChanged;
+        try { if (widthWatch != 0) await JS.InvokeVoidAsync("salesApp.unwatch", widthWatch); } catch (JSDisconnectedException) { }
+        self?.Dispose();
+    }
+}

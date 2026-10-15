@@ -1,0 +1,62 @@
+@* Share chart: slices run largest first, each slice shows its share, and a colour stays with its category
+   (reference charts.tsx DoughnutChart). *@
+@using Syncfusion.Blazor.Charts
+@inject ThemeService Theme
+
+<ChartFrame Title="@Title" Head="@(["Name", "Units", "Share"])" Rows="@Rows.Select(r => (IReadOnlyList<string>)[r.Label, Format.Num(r.Value), r.Text]).ToList()">
+    <figure class="chart-figure" aria-label="@Title">
+        <SfAccumulationChart @key="Theme.Theme" ID="@Id" Height="@($"{CategoryChart.ChartHeight}px")" Width="100%" Theme="@Palette.ChartTheme(Theme.Theme)" Background="transparent">
+            <AccumulationChartEvents OnDataLabelRender="OnTextRender" />
+            <AccumulationChartLegendSettings Visible="true" Position="LegendPosition.Right">
+                <AccumulationChartLegendFont FontFamily="inherit" />
+            </AccumulationChartLegendSettings>
+            <AccumulationChartTooltipSettings Enable="true" Format="${point.x}: <b>${point.tooltip}</b>" />
+            <AccumulationChartSeriesCollection>
+                <AccumulationChartSeries DataSource="@Rows" XName="Label" YName="Value" InnerRadius="40%" PointColorMapping="Color"
+                                         TooltipMappingName="Tip" Palettes="@Rows.Select(r => r.Color).ToArray()">
+                    <AccumulationChartAnimation Enable="@(!ReducedMotion)" />
+                    <AccumulationDataLabelSettings Visible="true" Name="Text" Position="AccumulationLabelPosition.Inside" MaxWidth="40">
+                        <AccumulationChartDataLabelFont FontFamily="inherit" FontWeight="600" />
+                    </AccumulationDataLabelSettings>
+                </AccumulationChartSeries>
+            </AccumulationChartSeriesCollection>
+        </SfAccumulationChart>
+    </figure>
+</ChartFrame>
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    /// <summary>Label and value per category; zero values are left out.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<(string Label, double Value)> Data { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyDictionary<string, string> ColorOf { get; set; } = new Dictionary<string, string>();
+    [Parameter] public bool ReducedMotion { get; set; }
+
+    private List<SliceRow> Rows
+    {
+        get
+        {
+            var total = Data.Sum(d => d.Value);
+            if (total == 0) total = 1;
+            return Data.Where(d => d.Value > 0).OrderByDescending(d => d.Value).Select(d =>
+            {
+                var share = $"{Math.Round(d.Value / total * 100, MidpointRounding.AwayFromZero)}%";
+                return new SliceRow(d.Label, d.Value, share, ColorOf.TryGetValue(d.Label, out var c) ? c : "#667085", $"{Format.Num(d.Value)} units · {share} of units");
+            }).ToList();
+        }
+    }
+
+    /// <summary>White or near-black, whichever reads better (4.5:1) on the slice colour.</summary>
+    private static void OnTextRender(AccumulationTextRenderEventArgs args)
+    {
+        var slice = args.Point?.Color;
+        if (slice is { Length: 7 } && slice[0] == '#') args.Font.Color = InkOn(slice);
+    }
+
+    private static string InkOn(string hex)
+    {
+        double Channel(int i) { var v = Convert.ToInt32(hex.Substring(i, 2), 16) / 255.0; return v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4); }
+        var luminance = 0.2126 * Channel(1) + 0.7152 * Channel(3) + 0.0722 * Channel(5);
+        return 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.05 ? "white" : "black";
+    }
+}

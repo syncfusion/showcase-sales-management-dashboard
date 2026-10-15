@@ -1,0 +1,61 @@
+@* The conversation inside the assistant panel (reference AssistantPanel.tsx). Rendered on first open, then kept so
+   the conversation survives closing the panel and changing page. Open going false cancels an answer in flight. *@
+@using Syncfusion.Blazor.InteractiveChat
+@implements IDisposable
+@inject SalesStore Store
+@inject ViewState View
+@inject IInsightsProvider Provider
+@inject IClock Clock
+
+<SfAIAssistView ID="sales-insights" Height="100%" Width="100%" ShowHeader="false"
+                PromptPlaceholder="@($"Ask about {View.ScopeLabel(Store.Data)}…")"
+                PromptSuggestions="@Provider.Suggestions(View.Scope).ToList()" PromptSuggestionsHeader="Try asking"
+                PromptRequested="OnPrompt" ResponseStopped="OnStopped">
+    <AssistViews>
+        <AssistView Header="AI Assist" ShowClearButton="true" />
+    </AssistViews>
+</SfAIAssistView>
+
+@code {
+    [Parameter] public bool Open { get; set; }
+
+    private CancellationTokenSource? inflight;
+
+    protected override void OnParametersSet()
+    {
+        if (!Open) inflight?.Cancel();
+    }
+
+    private async Task OnPrompt(AssistViewPromptRequestedEventArgs args)
+    {
+        var data = Store.Data;
+        if (data is null) return;
+        inflight?.Cancel();
+        var cts = new CancellationTokenSource();
+        inflight = cts;
+        try
+        {
+            var res = await Provider.AnswerAsync(new InsightRequest(args.Prompt ?? "", View.Scope, View.ScopeLabel(data), data, Clock.Now), cts.Token);
+            args.Response = ToHtml(res.Text, Provider.Label);
+        }
+        catch (OperationCanceledException)
+        {
+            args.Response = ToHtml("Stopped. Ask another question when you are ready.", Provider.Label);
+        }
+        catch (Exception)
+        {
+            args.Response = ToHtml("Something went wrong while computing that answer. Try again.", Provider.Label);
+        }
+    }
+
+    private void OnStopped(ResponseStoppedEventArgs args) => inflight?.Cancel();
+
+    /// <summary>Renders the provider's light markdown (**bold**) safely, followed by the sample label.</summary>
+    private static string ToHtml(string text, string label)
+    {
+        var body = System.Text.RegularExpressions.Regex.Replace(System.Net.WebUtility.HtmlEncode(text), @"\*\*(.+?)\*\*", "<strong>$1</strong>");
+        return $"<div class=\"ai-answer\"><p>{body}</p><span class=\"sample-badge\">{System.Net.WebUtility.HtmlEncode(label)}</span></div>";
+    }
+
+    public void Dispose() => inflight?.Cancel();
+}

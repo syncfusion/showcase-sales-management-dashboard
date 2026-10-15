@@ -1,0 +1,40 @@
+@page "/orders"
+@* Reference ui/pages/Orders/OrdersPage.tsx: three tabs, the selected one kept in ?tab=. *@
+@inject NavigationManager Nav
+
+<PageHeader Title="Orders" Description="Capture orders from the product catalog, move them through fulfilment and review order history." />
+@* SwipeMode None: the Tab reads a quick sideways drag in its content as a swipe to the next tab, and the Pipeline
+   tab is a board whose cards are dragged sideways. Tabs change by click and keyboard only. *@
+<SfTab ID="orders-tabs" SelectedItem="@Index" HeightAdjustMode="HeightStyles.Auto" SwipeMode="@(~(TabSwipeMode.Touch | TabSwipeMode.Mouse))">
+    <TabEvents Selected="OnSelected" />
+    <TabItems>
+        <TabItem>
+            <ChildContent><TabHeader Text="New order" /></ChildContent>
+            <ContentTemplate><div class="tab-panel">@if (Current == "new") { <NewOrderTab Notifier="@notifier" /> }</div></ContentTemplate>
+        </TabItem>
+        <TabItem>
+            <ChildContent><TabHeader Text="Pipeline" /></ChildContent>
+            <ContentTemplate><div class="tab-panel">@if (Current == "pipeline") { <PipelineTab Notifier="@notifier" /> }</div></ContentTemplate>
+        </TabItem>
+        <TabItem>
+            <ChildContent><TabHeader Text="History" /></ChildContent>
+            <ContentTemplate><div class="tab-panel">@if (Current == "history") { <HistoryTab /> }</div></ContentTemplate>
+        </TabItem>
+    </TabItems>
+</SfTab>
+<Notifier @ref="notifier" />
+
+@code {
+    private static readonly string[] Tabs = ["new", "pipeline", "history"];
+    private Notifier? notifier;
+
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private string Current => Tabs.Contains(Tab) ? Tab! : "new";
+    private int Index => Array.IndexOf(Tabs, Current);
+
+    private void OnSelected(SelectEventArgs e)
+    {
+        if (e.IsInteracted) Nav.NavigateTo(Nav.GetUriWithQueryParameter("tab", Tabs[e.SelectedIndex]), replace: true);
+    }
+}

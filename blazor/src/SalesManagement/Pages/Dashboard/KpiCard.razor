@@ -1,0 +1,16 @@
+@* Display-only KPI card. These figures count; none is judged against a target, so the icon is always the info tone. *@
+<div class="e-card kpi-card">
+    <div class="kpi-body">
+        <div class="kpi-label">@Label</div>
+        <div class="kpi-value">@Value</div>
+        <div class="kpi-note">@Note</div>
+    </div>
+    <span class="kpi-icon" aria-hidden="true"><Icon Name="@Icon" Size="20" /></span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+    [Parameter, EditorRequired] public string Note { get; set; } = "";
+    [Parameter, EditorRequired] public string Icon { get; set; } = "";
+}

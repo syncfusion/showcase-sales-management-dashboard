@@ -1,0 +1,99 @@
+@* Reference ui/pages/Orders/HistoryTab.tsx: every order, newest first, with a detail row of its lines. *@
+@using Syncfusion.Blazor.Grids
+@implements IAsyncDisposable
+@inject SalesStore Store
+@inject ViewState View
+@inject IJSRuntime JS
+
+<div class="toolbar-row">
+    <SfCheckBox TChecked="bool" Label="@($"Only {RepName}'s orders")" @bind-Checked="mine" />
+    <p class="muted toolbar-note">@Rows.Count orders. Expand a row to see its lines. Cancelled orders stay listed but don't count toward totals.</p>
+</div>
+<SfGrid @key="@(phone ? "phone" : "wide")" ID="order-history" TValue="OrderRow" DataSource="@Rows" EnableAdaptiveUI="@phone"
+        RowRenderingMode="@(phone ? RowDirection.Vertical : RowDirection.Horizontal)" AllowSorting="true" AllowPaging="true" Toolbar="@ToolbarItems">
+    <GridEvents TValue="OrderRow" Created="NameSearchBoxAsync" />
+    <GridPageSettings PageSize="10" PageSizes="@PageSizes" />
+    <GridSortSettings>
+        <GridSortColumns><GridSortColumn Field="Date" Direction="SortDirection.Descending" /></GridSortColumns>
+    </GridSortSettings>
+    <GridTemplates>
+        <DetailTemplate>
+            @{ var r = (OrderRow)context; }
+            <div class="detail-wrap">
+                <p class="muted">Outlet: @r.OutletName</p>
+                <table class="data-table detail-lines">
+                    <caption class="sr-only">Lines for order @r.Id</caption>
+                    <thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Unit price</th><th scope="col">Line total</th></tr></thead>
+                    <tbody>
+                        @foreach (var it in r.Items)
+                        {
+                            <tr @key="it.ProductId"><td>@it.ProductName</td><td>@it.Qty</td><td>@Format.Usd(it.UnitPrice)</td><td>@Format.Usd(it.Price)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </DetailTemplate>
+    </GridTemplates>
+    <GridColumns>
+        <GridColumn Field="Id" HeaderText="Order #" IsPrimaryKey="true" Width="80" TextAlign="TextAlign.Right" />
+        <GridColumn Field="Date" HeaderText="Date" Type="ColumnType.DateTime" Format="MMM d, yyyy h:mm tt" Width="180" />
+        <GridColumn Field="Status" HeaderText="Status" Width="110">
+            <Template><StatusBadge Status="@(((OrderRow)context).Status.ToString())" /></Template>
+        </GridColumn>
+        @* Total sits next to Status so the order value stays in view at 1366px; line items live in the expanded row. *@
+        <GridColumn Field="Price" HeaderText="Total" Format="C2" Width="100" TextAlign="TextAlign.Right" />
+        @* Client and Sales rep share the remaining width; Location and Units return from 1280px (the docked 1024px layout has no room). *@
+        <GridColumn Field="ClientName" HeaderText="Client" MinWidth="110" ClipMode="ClipMode.EllipsisWithTooltip" />
+        <GridColumn Field="Location" HeaderText="Location" Width="90" HideAtMedia="@WideMedia" />
+        <GridColumn Field="RepName" HeaderText="Sales rep" MinWidth="110" ClipMode="ClipMode.EllipsisWithTooltip" />
+        <GridColumn Field="Qty" HeaderText="Units" Width="70" TextAlign="TextAlign.Right" HideAtMedia="@WideMedia" />
+    </GridColumns>
+</SfGrid>
+
+@code {
+    private static readonly List<string> ToolbarItems = ["Search"];
+    private static readonly object[] PageSizes = [10, 25, 50];
+    private const string PhoneQuery = "(max-width: 599px)";
+    private const string WideMedia = "(min-width: 1280px)";
+
+    private bool mine;
+    private bool phone;
+    private int watch;
+    private DotNetObjectReference<HistoryTab>? self;
+
+    private string RepName => Store.Data!.Employees.FirstOrDefault(e => e.Id == View.RepId) is { } e ? Selectors.FullName(e) : "the acting rep";
+    private List<OrderRow> Rows => Selectors.OrderRows(Store.Data!).Where(r => !mine || r.EmployeeId == View.RepId).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        View.Changed += OnChanged;
+        Store.Changed += OnChanged;
+        phone = await JS.InvokeAsync<bool>("salesApp.matches", PhoneQuery);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        self = DotNetObjectReference.Create(this);
+        var w = await JS.InvokeAsync<MediaWatch>("salesApp.watchMedia", PhoneQuery, self, nameof(OnPhoneChanged));
+        watch = w.Id;
+        if (w.Matches != phone) OnPhoneChanged(w.Matches);
+    }
+
+    [JSInvokable]
+    public void OnPhoneChanged(bool matches) { phone = matches; StateHasChanged(); }
+
+    // The toolbar's search box has only a placeholder; give it a name.
+    private Task NameSearchBoxAsync() =>
+        JS.InvokeVoidAsync("salesApp.setAttributes", "order-history_ToolbarSearchBox", new Dictionary<string, string> { ["aria-label"] = "Search orders" }).AsTask();
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public async ValueTask DisposeAsync()
+    {
+        View.Changed -= OnChanged;
+        Store.Changed -= OnChanged;
+        try { if (watch != 0) await JS.InvokeVoidAsync("salesApp.unwatch", watch); } catch (JSDisconnectedException) { }
+        self?.Dispose();
+    }
+}

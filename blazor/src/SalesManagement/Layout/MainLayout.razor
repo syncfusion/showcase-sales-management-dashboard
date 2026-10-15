@@ -1,0 +1,136 @@
+@* Reference ui/shell/Shell.tsx: the app shell around every page, with the acting-as text, the change notice,
+   Reset demo data, the theme toggle, the load states and the AI Assist host. *@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject SalesStore Store
+@inject ViewState View
+@inject ThemeService Theme
+@inject PipelineOrderStore PipelineOrder
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<AppShell AppName="Outdoor Excellence" AppSubtitle="Sales Management" Items="@Nav_" CurrentId="@Current.Id"
+          StorageKey="sales-management-nav-collapsed">
+    <Logo><img src="images/brand/oexl.png" alt="" /></Logo>
+    <HeaderStart><span class="app-page-title" aria-hidden="true">@Current.Label</span></HeaderStart>
+    <HeaderEnd>
+        @if (Store.Data is not null)
+        {
+            <span class="app-acting">@View.ViewLabel(Store.Data)</span>
+        }
+        <span class="app-notice">@Notice</span>
+        <SfButton CssClass="e-outline app-reset" Disabled="@(Store.Status != LoadStatus.Ready)" OnClick="ResetAsync"
+                  HtmlAttributes="@ResetAttributes">
+            <Icon Name="RotateCcw" Size="16" /><span class="btn-text">Reset demo data</span>
+        </SfButton>
+        <button type="button" class="app-shell-icon-button" @onclick="Theme.ToggleAsync"
+                aria-label="@(Theme.Theme == AppTheme.Dark ? "Switch to light theme" : "Switch to dark theme")">
+            <Icon Name="@(Theme.Theme == AppTheme.Dark ? "Sun" : "Moon")" Size="20" />
+        </button>
+    </HeaderEnd>
+    <ChildContent>
+        <div class="app-content">
+            @if (Store.StorageWarning is not null)
+            {
+                <div class="inline-alert" role="alert">@Store.StorageWarning</div>
+            }
+            @switch (Store.Status)
+            {
+                case LoadStatus.Loading:
+                    <LoadingState />
+                    break;
+                case LoadStatus.Error:
+                    <ErrorState Message="@(Store.ErrorMessage ?? "")" OnRetry="Store.RetryAsync" />
+                    break;
+                default:
+                    @Body
+                    break;
+            }
+        </div>
+    </ChildContent>
+</AppShell>
+<AssistantHost ResetCount="@resetCount" />
+<div class="sr-only" role="status" aria-live="polite">@announce</div>
+
+@code {
+    private static readonly NavItem[] Pages =
+    [
+        new("dashboard", "Dashboard", "dashboard", "LayoutDashboard"),
+        new("orders", "Orders", "orders", "ShoppingCart"),
+        new("appointments", "Appointments", "appointments", "CalendarDays"),
+        new("team", "Team", "team", "Users"),
+        new("organisation", "Organisation", "organisation", "Network"),
+    ];
+    private static readonly IReadOnlyList<NavItem> Nav_ = Pages;
+    private static readonly Dictionary<string, object> ResetAttributes = new()
+    {
+        ["title"] = "Restore the original demo data",
+        ["aria-label"] = "Reset demo data",
+    };
+
+    private string announce = "";
+    private int resetCount;
+    private string? lastTitle;
+    private bool bootRemoved;
+
+    private NavItem Current
+    {
+        get
+        {
+            var path = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0];
+            return Pages.FirstOrDefault(p => path.StartsWith($"/{p.Id}", StringComparison.Ordinal)) ?? Pages[0];
+        }
+    }
+
+    private string Notice
+    {
+        get
+        {
+            var n = Store.PersistenceKind == PersistenceKind.Browser ? "Changes are kept in this browser." : "Changes stay in this tab.";
+            var count = Store.ChangeCount;
+            return count > 0 ? $"{n} {count} change{(count == 1 ? "" : "s")} so far." : n;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Store.Changed += OnChanged;
+        View.Changed += OnChanged;
+        Theme.Changed += OnChanged;
+        Nav.LocationChanged += OnLocationChanged;
+        Theme.Initialize();
+        if (Store.Status == LoadStatus.Loading && Store.Data is null) await Store.LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!bootRemoved && Store.Status != LoadStatus.Loading)
+        {
+            bootRemoved = true;
+            await JS.InvokeVoidAsync("salesApp.removeBoot");
+        }
+        var title = $"{Current.Label} · Outdoor Excellence Sales Management";
+        if (title == lastTitle) return;
+        lastTitle = title;
+        await JS.InvokeVoidAsync("salesApp.setTitle", title);
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(StateHasChanged);
+
+    private async Task ResetAsync()
+    {
+        await Store.ResetAsync();
+        await PipelineOrder.ClearAsync(); // the board's card arrangement goes back to newest first
+        resetCount++; // also starts a new assistant conversation
+        announce = "Demo data reset to the original sample.";
+    }
+
+    public void Dispose()
+    {
+        Store.Changed -= OnChanged;
+        View.Changed -= OnChanged;
+        Theme.Changed -= OnChanged;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

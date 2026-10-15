@@ -1,0 +1,38 @@
+@* Chart with a "View data" toggle that swaps in an accessible table of the same numbers (reference charts.tsx). *@
+<div class="chart-frame">
+    <button type="button" class="e-btn e-flat e-small chart-toggle" aria-pressed="@(showData ? "true" : "false")" @onclick="() => showData = !showData">
+        @(showData ? "View chart" : "View data")
+    </button>
+    @if (showData)
+    {
+        <div class="chart-table" role="region" aria-label="@($"{Title} data")" tabindex="0">
+            <table class="data-table">
+                <caption class="sr-only">@Title</caption>
+                <thead><tr>@for (var i = 0; i < Head.Count; i++) { <th scope="col" class="@(i > 0 ? "num" : null)">@Head[i]</th> }</tr></thead>
+                <tbody>
+                    @foreach (var r in Rows)
+                    {
+                        <tr @key="r[0]">
+                            @for (var i = 0; i < r.Count; i++)
+                            {
+                                if (i == 0) { <th scope="row">@r[i]</th> } else { <td class="num">@r[i]</td> }
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else
+    {
+        <div class="chart-body">@ChildContent</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<string> Head { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<IReadOnlyList<string>> Rows { get; set; } = [];
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    private bool showData;
+}

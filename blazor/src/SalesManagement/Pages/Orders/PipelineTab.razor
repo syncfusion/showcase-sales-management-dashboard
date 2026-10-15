@@ -1,0 +1,234 @@
+@* Reference ui/pages/Orders/PipelineTab.tsx: the order pipeline Kanban. Status changes go through the store's
+   command; where a card sits in its column is the viewer's arrangement (PipelineOrderStore). *@
+@using Syncfusion.Blazor.Kanban
+@implements IDisposable
+@inject SalesStore Store
+@inject PipelineOrderStore Order
+
+<div class="toolbar-row">
+    <div class="field">
+        <label for="pipeline-rep">Sales rep</label>
+        <SfDropDownList TValue="int" TItem="Option<int>" ID="pipeline-rep" DataSource="@Reps" @bind-Value="repFilter">
+            <DropDownListFieldSettings Value="Value" Text="Text" />
+        </SfDropDownList>
+    </div>
+    <div class="field">
+        <label for="pipeline-loc">Location</label>
+        <SfDropDownList TValue="string" TItem="Option<string>" ID="pipeline-loc" DataSource="@LocationOptions" @bind-Value="locFilter">
+            <DropDownListFieldSettings Value="Value" Text="Text" />
+        </SfDropDownList>
+    </div>
+    <p class="muted toolbar-note">Orders placed in the last 30 days. Drag a card one step forward, or use its buttons; it stays where you drop it, and you can drag cards up and down within a column. New and Processing orders can also be cancelled. Delivered and cancelled orders are final.</p>
+</div>
+<div class="inline-status" role="status" aria-live="polite">@message</div>
+<div class="kanban-wrap">
+    <SfKanban TValue="Card" ID="order-pipeline" KeyField="Status" DataSource="@cards" Height="640px">
+        @* The Blazor Kanban renders Template only when ContentField is set; it sanitizes that field in place, so it
+           points at an empty property of its own. *@
+        <KanbanCardSettings HeaderField="CardId" ContentField="Content" ShowHeader="false">
+            <Template>
+                @{ var c = (Card)context; }
+                @* Kanban already draws each card as an e-card, so the template supplies its header, content and actions. *@
+                <div class="pipeline-item edge-@c.Status">
+                    <div class="e-card-header">
+                        <div class="e-card-header-caption">
+                            <div class="e-card-header-title">Order #@c.Id</div>
+                            <div class="e-card-sub-title">@c.Client · @c.Location</div>
+                        </div>
+                    </div>
+                    <div class="e-card-content">
+                        <div class="pc-rows">
+                            <div><StatusBadge Status="@c.Status" /></div>
+                            <div class="muted">@c.Outlet</div>
+                            <div class="muted">Rep: @c.Rep</div>
+                            <div class="pc-row nowrap"><span>@c.UnitsText</span><strong>@c.TotalText</strong></div>
+                            <div class="muted" title="@c.WhenTitle">@c.WhenText</div>
+                        </div>
+                    </div>
+                    @if (c.Moves.Count > 0)
+                    {
+                        <div class="e-card-actions card-actions">
+                            @foreach (var m in c.Moves)
+                            {
+                                <button @key="m.To" type="button" class="card-move@(m.To == OrderStatus.Cancelled ? " danger" : "")" data-order="@c.Id" data-to="@m.To"
+                                        aria-label="@($"{m.Label}: order {c.Id}")" @onclick="() => MoveAsync(c.Id, m.To)" @onclick:stopPropagation="true">
+                                    @(m.To == OrderStatus.Cancelled ? "Cancel" : m.Label)
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            </Template>
+        </KanbanCardSettings>
+        <KanbanColumns>
+            @foreach (var c in Columns)
+            {
+                <KanbanColumn @key="c.Key" HeaderText="@c.Title" KeyField="@(new List<string> { c.Key.ToString() })" ShowItemCount="true" AllowDrag="true"
+                              TransitionColumns="@Commands.PipelineTransitions(c.Key).Select(s => s.ToString()).ToList()" />
+            }
+        </KanbanColumns>
+        <KanbanSortSettings SortBy="SortOrderBy.Index" Field="Rank" Direction="SortDirection.Ascending" />
+        <KanbanEvents TValue="Card" DragStop="OnDragStop" ActionBegin="OnActionBeginAsync" DialogOpen="@(e => e.Cancel = true)" />
+    </SfKanban>
+</div>
+
+@code {
+    [Parameter] public Notifier? Notifier { get; set; }
+
+    public sealed record Move(OrderStatus To, string Label);
+    /// <summary>One board card; every displayed value is precomputed. Kanban mutates Status on a drop, so it is settable.</summary>
+    public sealed class Card
+    {
+        public string CardId { get; set; } = "";
+        /// <summary>Kanban ContentField (must be set for the card template to render); always empty.</summary>
+        public string Content { get; set; } = "";
+        public int Id { get; set; }
+        public int Rank { get; set; }
+        public string Status { get; set; } = "";
+        public string Client { get; set; } = "";
+        public string Outlet { get; set; } = "";
+        public string Location { get; set; } = "";
+        public string Rep { get; set; } = "";
+        public string UnitsText { get; set; } = "";
+        public string TotalText { get; set; } = "";
+        public string WhenText { get; set; } = "";
+        public string WhenTitle { get; set; } = "";
+        public IReadOnlyList<Move> Moves { get; set; } = [];
+    }
+
+    private static readonly (OrderStatus Key, string Title)[] Columns =
+    [
+        (OrderStatus.New, "New"), (OrderStatus.Processing, "Processing"), (OrderStatus.Shipped, "Shipped"),
+        (OrderStatus.Delivered, "Delivered (14 days)"), (OrderStatus.Cancelled, "Cancelled"),
+    ];
+    private static readonly List<Option<string>> LocationOptions =
+        [new("All", "All locations"), .. Types.Locations.Select(l => new Option<string>(l.ToString(), l.ToString()))];
+    private static string MoveLabel(OrderStatus to) => to == OrderStatus.Cancelled ? "Cancel order" : $"Move to {to}";
+
+    private int repFilter;
+    private string locFilter = "All";
+    private string message = "";
+    private List<Card> cards = [];
+    private (int Id, int Index)? drop;
+    private int lastRep = -1;
+    private string? lastLoc;
+
+    private SalesData Data => Store.Data!;
+    private List<Option<int>> Reps => [new(0, "All reps"), .. Selectors.SalesReps(Data).Select(e => new Option<int>(e.Id, Selectors.FullName(e)))];
+
+    // Each column in display order: cards the viewer has placed stay where they were dropped; the rest are newest first.
+    private Dictionary<OrderStatus, IReadOnlyList<int>> ColumnOrder()
+    {
+        var rows = Selectors.Pipeline(Data, Store.Clock.Now);
+        return Types.OrderStatuses.ToDictionary(s => s, s => PipelineOrderRules.ArrangeColumn(
+            rows.Where(r => r.Status == s).Select(r => r.Id).ToList(), Order.Current.GetValueOrDefault(s)));
+    }
+
+    // Fresh objects on every data change or refused drop: Kanban mutates its records, the store stays the source of truth.
+    private void Rebuild()
+    {
+        var now = Store.Clock.Now;
+        var columns = ColumnOrder();
+        cards = Selectors.Pipeline(Data, now)
+            .Where(r => (repFilter == 0 || r.EmployeeId == repFilter) && (locFilter == "All" || r.Location.ToString() == locFilter))
+            .Select(r => new Card
+            {
+                CardId = r.Id.ToString(), Id = r.Id, Rank = IndexOf(columns[r.Status], r.Id), Status = r.Status.ToString(),
+                Client = r.ClientName, Outlet = r.OutletName, Location = r.Location.ToString(), Rep = r.RepName,
+                UnitsText = $"{Format.Num(r.Qty)} unit{(r.Qty == 1 ? "" : "s")} · {r.Lines} line{(r.Lines == 1 ? "" : "s")}",
+                TotalText = Format.Usd(r.Price), WhenText = $"Placed {Format.RelativeDays(r.Date, now)}", WhenTitle = Format.DateTime(r.Date),
+                Moves = Commands.AllowedNextStatuses(r.Status).Select(to => new Move(to, MoveLabel(to))).ToList(),
+            })
+            .ToList();
+        lastRep = repFilter;
+        lastLoc = locFilter;
+    }
+
+    private static int IndexOf(IReadOnlyList<int> list, int id)
+    {
+        for (var i = 0; i < list.Count; i++) if (list[i] == id) return i;
+        return -1;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Store.Changed += OnStoreChanged;
+        Order.Changed += OnStoreChanged;
+        await Order.EnsureLoadedAsync();
+        Rebuild();
+    }
+
+    protected override void OnParametersSet() { if (cards.Count == 0) Rebuild(); }
+
+    // The filters are bound; rebuild when either changed since the last build.
+    protected override bool ShouldRender()
+    {
+        if (repFilter != lastRep || locFilter != lastLoc) Rebuild();
+        return true;
+    }
+
+    private void OnStoreChanged() => InvokeAsync(() => { Rebuild(); StateHasChanged(); });
+
+    private async Task<bool> MoveAsync(int orderId, OrderStatus to)
+    {
+        var result = await Store.RunAsync((d, now) => Commands.MoveOrderStatus(d, orderId, to, now));
+        if (result.Ok)
+        {
+            var text = to == OrderStatus.Cancelled ? $"Order #{orderId} cancelled. It no longer counts toward dashboard totals." : $"Order #{orderId} moved to {to}.";
+            message = text;
+            if (Notifier is not null) await Notifier.NotifyAsync("Order updated", text, "success");
+        }
+        else
+        {
+            var text = result.Errors.FirstOrDefault()?.Message ?? "That move is not allowed.";
+            message = text;
+            if (Notifier is not null) await Notifier.NotifyAsync("Move not allowed", text, "danger");
+            Rebuild();
+        }
+        return result.Ok;
+    }
+
+    /// <summary>Remembers that id now sits at index among the visible cards of column to (it came from from).</summary>
+    private async Task PlaceAsync(int id, OrderStatus from, OrderStatus to, int index, IReadOnlyList<int> visible)
+    {
+        var columns = ColumnOrder();
+        await Order.SetAsync(o =>
+        {
+            var next = new Dictionary<OrderStatus, IReadOnlyList<int>>(o);
+            if (from != to) next[from] = columns[from].Where(x => x != id).ToList();
+            next[to] = PipelineOrderRules.PlaceInColumn(columns[to], visible, id, index);
+            return next;
+        });
+    }
+
+    private void OnDragStop(Syncfusion.Blazor.Kanban.DragEventArgs<Card> args)
+    {
+        var dragged = args.Data?.FirstOrDefault();
+        drop = dragged is null ? null : (dragged.Id, args.DragIndex);
+    }
+
+    // Drag-and-drop: validate the requested change against the store, remember where the card was released, and
+    // let the store and the remembered order re-render the board. One drop changes one order.
+    private async Task OnActionBeginAsync(ActionEventArgs<Card> args)
+    {
+        var changed = args.ChangedRecords?.ToList() ?? [];
+        if (changed.Count == 0) return;
+        args.Cancel = true;
+        var released = drop;
+        drop = null;
+        var card = changed.FirstOrDefault(c => c.Id == released?.Id) ?? changed[0];
+        var current = Data.Orders.FirstOrDefault(o => o.Id == card.Id)?.Status;
+        if (current is null || !Enum.TryParse<OrderStatus>(card.Status, out var target)) { Rebuild(); return; }
+        // Visible cards of the target column before this drop, in display order, read before the store changes.
+        var visible = cards.Where(c => c.Status == card.Status && c.Id != card.Id).OrderBy(c => c.Rank).Select(c => c.Id).ToList();
+        if (current != target && !await MoveAsync(card.Id, target)) return;
+        if (released?.Id == card.Id) await PlaceAsync(card.Id, current.Value, target, released.Value.Index, visible);
+        Rebuild();
+    }
+
+    public void Dispose()
+    {
+        Store.Changed -= OnStoreChanged;
+        Order.Changed -= OnStoreChanged;
+    }
+}

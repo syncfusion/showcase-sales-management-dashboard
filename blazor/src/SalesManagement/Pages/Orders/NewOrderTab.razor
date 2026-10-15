@@ -1,0 +1,196 @@
+@* Reference ui/pages/Orders/NewOrderTab.tsx: catalog ListView with checkboxes, the acting rep, a client ComboBox,
+   per-line quantities and Create order. *@
+@using Syncfusion.Blazor.Lists
+@implements IDisposable
+@inject SalesStore Store
+@inject ViewState View
+
+<div class="orders-layout">
+    <section class="surface catalog-panel" aria-labelledby="catalog-title">
+        <div class="panel-header"><h2 id="catalog-title">Product catalog</h2><span class="muted">@Data.Products.Count products</span></div>
+        <div class="catalog-filter">
+            <SfTextBox Placeholder="Filter by name, description or category" Value="@filter" ShowClearButton="true"
+                       Input="@(e => filter = e.Value ?? "")" ValueChange="@(e => filter = e.Value ?? "")" HtmlAttributes="@FilterAttributes" />
+            <Icon Name="Search" Size="16" Class="catalog-filter-icon" />
+        </div>
+        @if (Catalog.Count == 0)
+        {
+            <EmptyState Message="@($"No products match \"{filter}\".")" />
+        }
+        else
+        {
+            @* Re-created after an order is placed so every checkbox clears. *@
+            <SfListView @key="listVersion" TValue="CatalogItem" ID="catalog" DataSource="@Catalog" ShowCheckBox="true" CheckBoxPosition="Syncfusion.Blazor.Lists.CheckBoxPosition.Left"
+                        Height="560px" HtmlAttributes="@CatalogAttributes">
+                <ListViewFieldSettings TValue="CatalogItem" Id="Id" Text="Text" GroupBy="Category" IsChecked="Checked" />
+                <ListViewEvents TValue="CatalogItem" Clicked="OnClicked" />
+                <ListViewTemplates TValue="CatalogItem">
+                    <Template>
+                        <div class="catalog-item">
+                            <img src="@context.ImageUrl" alt="" loading="lazy" />
+                            <div class="catalog-text">
+                                <div class="name">@context.Text</div>
+                                <div class="desc">@context.Description</div>
+                            </div>
+                            <div class="price">@context.PriceText</div>
+                        </div>
+                    </Template>
+                </ListViewTemplates>
+            </SfListView>
+        }
+    </section>
+
+    <section class="surface summary-panel" aria-labelledby="summary-title">
+        <div class="panel-header"><h2 id="summary-title">New order</h2></div>
+        <div class="summary-fields">
+            <div class="field">
+                <label for="acting-rep">Acting sales rep</label>
+                <SfDropDownList TValue="int" TItem="Option<int>" ID="acting-rep" DataSource="@Reps" Value="@View.RepId">
+                    <DropDownListFieldSettings Value="Value" Text="Text" />
+                    <DropDownListEvents TValue="int" TItem="Option<int>" ValueChange="@(e => { if (e.IsInteracted) View.SetRepId(e.Value); })" />
+                </SfDropDownList>
+            </div>
+            <div class="field">
+                <label for="client">Client</label>
+                <SfComboBox TValue="int?" TItem="Option<int>" ID="client" DataSource="@Clients" @bind-Value="clientId"
+                            Placeholder="Choose a client" AllowFiltering="true" FilterType="Syncfusion.Blazor.DropDowns.FilterType.Contains">
+                    <ComboBoxFieldSettings Value="Value" Text="Text" />
+                </SfComboBox>
+                @if (submitted && clientId is null)
+                {
+                    <span class="field-error">Choose a client.</span>
+                }
+            </div>
+        </div>
+        @if (Summary.Count == 0)
+        {
+            <p class="muted summary-empty">Select products in the catalog to add them to this order.</p>
+        }
+        else
+        {
+            <div class="summary-lines" role="list" aria-label="Order lines">
+                <div class="summary-line summary-head" aria-hidden="true"><span>Product</span><span>Quantity</span><span>Total</span></div>
+                @foreach (var l in Summary)
+                {
+                    <div class="summary-line" role="listitem" @key="l.ProductId">
+                        <span><strong>@l.Name</strong><br /><span class="muted">@Format.Usd(l.UnitPrice) each</span></span>
+                        <SfNumericTextBox TValue="int?" Value="@l.Qty" Min="1" Max="99" Step="1" Format="n0" Decimals="0" ValidateDecimalOnType="true" StrictMode="true"
+                                          HtmlAttributes="@(new Dictionary<string, object> { ["aria-label"] = $"Quantity for {l.Name}" })">
+                            <NumericTextBoxEvents TValue="int?" ValueChange="@(e => SetQty(l.ProductId, e.Value))" />
+                        </SfNumericTextBox>
+                        <span class="line-total">@Format.Usd(l.Total)</span>
+                    </div>
+                }
+            </div>
+        }
+        <div class="summary-total"><span>Order total</span><span aria-live="polite">@Format.Usd(Total)</span></div>
+        <SfButton IsPrimary="true" Disabled="@(!CanCreate)" OnClick="CreateAsync" CssClass="create-order">Create order</SfButton>
+        @if (!CanCreate)
+        {
+            <p class="muted hint">@(clientId is null ? "Choose a client" : "Select at least one product") to create the order.</p>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter] public Notifier? Notifier { get; set; }
+
+    public sealed record CatalogItem(string Id, int ProductId, string Text, string Category, string Description, string PriceText, string ImageUrl, bool Checked);
+    private sealed record Line(int ProductId, string Name, double UnitPrice, int Qty, double Total);
+
+    private static readonly Dictionary<string, object> FilterAttributes = new() { ["aria-label"] = "Filter products" };
+    private static readonly Dictionary<string, object> CatalogAttributes = new() { ["aria-label"] = "Product catalog" };
+
+    private int? clientId;
+    private string filter = "";
+    // Insertion order is the order lines were picked, as the reference's Map.
+    private readonly List<(int ProductId, int Qty)> lines = [];
+    private bool submitted;
+    private int listVersion;
+
+    private SalesData Data => Store.Data!;
+    private List<Option<int>> Reps => Selectors.SalesReps(Data).Select(e => new Option<int>(e.Id, Selectors.FullName(e))).ToList();
+    private List<Option<int>> Clients
+    {
+        get
+        {
+            var outlets = Data.Outlets.ToDictionary(o => o.Id, o => o.Name);
+            return Data.Clients.OrderBy(c => c.LastName, StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("en-US"), false))
+                .Select(c => new Option<int>(c.Id, $"{c.FirstName} {c.LastName} — {outlets.GetValueOrDefault(c.OutletId)}")).ToList();
+        }
+    }
+
+    // The list's data depends only on the filter; checked flags come from the current selection so filtering keeps them.
+    private List<CatalogItem> Catalog
+    {
+        get
+        {
+            var cats = Data.ProductCategories.ToDictionary(c => c.Id, c => c.Name);
+            var q = filter.Trim().ToLowerInvariant();
+            return Data.Products
+                .Where(p => q.Length == 0 || p.Name.ToLowerInvariant().Contains(q) || p.Description.ToLowerInvariant().Contains(q)
+                            || cats.GetValueOrDefault(p.CategoryId, "").ToLowerInvariant().Contains(q))
+                .Select(p => new CatalogItem(p.Id.ToString(), p.Id, p.Name, cats.GetValueOrDefault(p.CategoryId, ""), p.Description, Format.Usd(p.Price), p.ImagePath,
+                    lines.Any(l => l.ProductId == p.Id)))
+                .ToList();
+        }
+    }
+
+    private List<Line> Summary
+    {
+        get
+        {
+            var products = Data.Products.ToDictionary(p => p.Id);
+            return lines.Select(l => { var p = products[l.ProductId]; return new Line(l.ProductId, p.Name, p.Price, l.Qty, Types.Round2(p.Price * l.Qty)); }).ToList();
+        }
+    }
+    private double Total => Types.Round2(Summary.Sum(l => l.Total));
+    private bool CanCreate => clientId is not null && lines.Count > 0;
+
+    protected override void OnInitialized()
+    {
+        View.Changed += OnChanged;
+        Store.Changed += OnChanged;
+    }
+
+    private void OnClicked(ClickEventArgs<CatalogItem> e)
+    {
+        var item = e.ItemData;
+        if (item is null || item.ProductId == 0) return;
+        var at = lines.FindIndex(l => l.ProductId == item.ProductId);
+        if (e.IsChecked) { if (at < 0) lines.Add((item.ProductId, 1)); }
+        else if (at >= 0) lines.RemoveAt(at);
+    }
+
+    private void SetQty(int productId, int? qty)
+    {
+        var at = lines.FindIndex(l => l.ProductId == productId);
+        if (at >= 0) lines[at] = (productId, qty ?? 1);
+    }
+
+    private async Task CreateAsync()
+    {
+        submitted = true;
+        var draft = new OrderDraft(View.RepId, clientId, lines.Select(l => new OrderLine(l.ProductId, l.Qty)).ToList());
+        var result = await Store.RunAsync((d, now) => Commands.CreateOrder(d, draft, now));
+        if (!result.Ok)
+        {
+            if (Notifier is not null) await Notifier.NotifyAsync("Order not created", string.Join(" ", result.Errors.Select(x => x.Message)), "danger");
+            return;
+        }
+        var client = Clients.FirstOrDefault(c => c.Value == clientId)?.Text.Split(" — ")[0];
+        if (Notifier is not null) await Notifier.NotifyAsync("Order created", $"Order #{result.Value!.Id} created for {client} — {Format.Usd(result.Value.Price)}.", "success");
+        lines.Clear();
+        listVersion++;
+        clientId = null;
+        submitted = false;
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        View.Changed -= OnChanged;
+        Store.Changed -= OnChanged;
+    }
+}
